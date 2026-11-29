@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <item name="floris_app_name" translatable="false" type="string">译键</item>
+    <!--
+      No floris_app_name override here on purpose.
+
+      This file used to pin the label to a literal, which silently shadowed
+      the name in main for every debug build — the app showed the old name no
+      matter what app_name said. Debug builds are what we install, so this
+      must follow main rather than duplicate it.
+    -->
 </resources>

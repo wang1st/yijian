@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <item name="floris_app_name" translatable="false" type="string">FlorisBoard Beta</item>
+    <!-- Beta carries the name plus a suffix so it sits beside a release build. -->
+    <string name="floris_app_name" translatable="false">咕咕输入法 Beta</string>
 </resources>
