@@ -54,7 +54,7 @@ object ConfigTransfer {
      * changed; throws with a message fit for the user when the file is not
      * one of ours.
      */
-    fun import(json: JSONObject): Int {
+    suspend fun import(json: JSONObject): Int {
         val format = json.optString("format")
         require(format == FORMAT) {
             if (format.isBlank()) "这不是咕咕输入法的配置文件" else "配置文件版本不对：$format"
