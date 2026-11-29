@@ -24,8 +24,11 @@ object ConfigTransfer {
 
     private const val FORMAT = "gugu.config.v1"
 
+    /** The typed tree; `by` is how every other class in this package reaches it. */
+    private val prefs by FlorisPreferenceStore
+
     fun export(): JSONObject {
-        val p = FlorisPreferenceStore
+        val p = prefs
         return JSONObject().apply {
             put("format", FORMAT)
             put("exportedAt", System.currentTimeMillis())
@@ -56,7 +59,7 @@ object ConfigTransfer {
         require(format == FORMAT) {
             if (format.isBlank()) "这不是咕咕输入法的配置文件" else "配置文件版本不对：$format"
         }
-        val p = FlorisPreferenceStore
+        val p = prefs
         var changed = 0
 
         json.optJSONObject("translation")?.let { t ->
