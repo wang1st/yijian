@@ -1179,6 +1179,9 @@
     <string name="yijian__use_english">用英文</string>
     <string name="yijian__chinese_input">中文输入</string>
 
+    <!-- Shown as the second line under the keyboard name in the system IME picker -->
+    <string name="yijian__ime_subtype_label">一个反向输出中文的输入法</string>
+
     <!-- yijian voice pipeline (set from non-UI code) -->
     <string name="yijian__enable_translation_first">先在设置里打开 AI 翻译</string>
     <string name="yijian__mic_unavailable">麦克风不可用</string>

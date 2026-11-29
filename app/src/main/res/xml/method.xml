@@ -11,7 +11,7 @@
       (WeChat's, for one). Declaring an explicit locale keeps it a single, labelled entry.
     -->
     <subtype
-        android:label="@string/floris_app_name"
+        android:label="@string/yijian__ime_subtype_label"
         android:icon="@mipmap/floris_app_icon"
         android:imeSubtypeMode="keyboard"
         android:imeSubtypeLocale="en_US"
