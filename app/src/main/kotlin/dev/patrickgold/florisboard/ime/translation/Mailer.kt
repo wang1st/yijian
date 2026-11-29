@@ -150,7 +150,7 @@ object Mailer {
 
         return buildString {
             appendLine("Date: $date")
-            appendLine("From: =?UTF-8?B?${b64("译键")}?= <$user>")
+            appendLine("From: =?UTF-8?B?${b64("咕咕输入法")}?= <$user>")
             appendLine("To: <$to>")
             appendLine("Subject: $encodedSubject")
             appendLine("MIME-Version: 1.0")

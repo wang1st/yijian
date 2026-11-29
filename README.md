@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="docs/screenshots/gugu.png" width="120" alt="咕咕，译键的信鸽">
+<img src="docs/screenshots/gugu.png" width="120" alt="咕咕，信鸽吉祥物">
 
-<h1 align="center">译键</h1>
+<h1 align="center">咕咕输入法</h1>
 
 **把蹩脚英文打成地道中文，同时当你的私人英语老师。**
 
 一个基于 [FlorisBoard](https://github.com/florisboard/florisboard) 改造的 Android 输入法
 
-<sub>用译键翻译时被纠正过的用法会记下来，按遗忘曲线重现。积累到一定量，学习报告发到你邮箱。</sub>
+<sub>用咕咕输入法翻译时被纠正过的用法会记下来，按遗忘曲线重现。积累到一定量，学习报告发到你邮箱。</sub>
 
 </div>
 
@@ -20,7 +20,7 @@
 
 它们要么纠正拼写，要么给你一个逐字直译的译文。但学习一门语言的瓶颈从来不是「拼对单词」，而是**不知道自然的说法长什么样**——于是每一句话都带着翻译腔。
 
-译键的做法是：你照常打字，它当场给你最地道的说法，然后把你的错误记下来，过几天换个场景再问你一遍。
+咕咕输入法的做法是：你照常打字，它当场给你最地道的说法，然后把你的错误记下来，过几天换个场景再问你一遍。
 
 <div align="center">
 <img src="docs/screenshots/home.png" width="330" alt="首页：先告诉你最近在错什么，再给一个必须用到它的场景">
@@ -152,7 +152,7 @@ export YIJIAN_KEY_PASSWORD=...
 
 ## 首次使用
 
-1. 安装后把「译键」设为默认输入法
+1. 安装后把「咕咕输入法」设为默认输入法
 2. 打开应用 → **AI 翻译** → 填 API Key（[platform.deepseek.com](https://platform.deepseek.com) 申请）
 3. 打开「启用 AI 翻译」开关
 4. 想要报告的话，在同一页填收件邮箱和 SMTP 信息

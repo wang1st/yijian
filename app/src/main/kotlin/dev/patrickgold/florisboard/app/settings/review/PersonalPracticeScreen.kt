@@ -67,7 +67,7 @@ fun PersonalPracticeScreen(initialPattern: String? = null) {
                     }
                     notice = "练习库已导入，已有答题进度已保留。"
                 } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { notice = "导入失败。请选择译键个人练习库 JSON 文件。" }
+                catch (e: Exception) { notice = "导入失败。请选择咕咕输入法个人练习库 JSON 文件。" }
                 finally { busy = false }
             }
         }

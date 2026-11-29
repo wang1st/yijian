@@ -107,7 +107,7 @@ object PdfReportWriter {
 
         private fun drawFooter(c: Canvas, n: Int) {
             val p = paint(MUTED, 8f)
-            c.drawText("译键 · 英语学习报告", MARGIN, PAGE_H - 26f, p)
+            c.drawText("咕咕输入法 · 英语学习报告", MARGIN, PAGE_H - 26f, p)
             val label = n.toString()
             c.drawText(label, PAGE_W - MARGIN - p.measureText(label), PAGE_H - 26f, p)
         }
@@ -212,7 +212,7 @@ object PdfReportWriter {
         ctx.canvas!!.drawText("英语学习报告", MARGIN, ctx.y + 26f, paint(INK, 26f, bold = true))
         ctx.y += 36f
         ctx.canvas!!.drawText(
-            "译键 · 生成于 ${df.format(Date())}",
+            "咕咕输入法 · 生成于 ${df.format(Date())}",
             MARGIN, ctx.y + 4f, paint(MUTED, 9f),
         )
         ctx.y += 20f

@@ -89,7 +89,7 @@ fun MistakeProgressScreen() {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    "还没有积累错误点。用译键翻译几句英文，被纠正过的用法会出现在这里。",
+                    "还没有积累错误点。用咕咕输入法翻译几句英文，被纠正过的用法会出现在这里。",
                     style = type.small,
                     color = colors.inkMuted,
                     modifier = Modifier.padding(Space.xxl),

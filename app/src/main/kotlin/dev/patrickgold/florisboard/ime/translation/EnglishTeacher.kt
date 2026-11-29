@@ -264,7 +264,7 @@ class EnglishTeacher {
             }
             val mailed = Mailer.send(
                 context = dev.patrickgold.florisboard.FlorisApplication.getHack(),
-                subject = "译键 · 英语学习报告（${entries.size} 句 / $words 词）",
+                subject = "咕咕输入法 · 英语学习报告（${entries.size} 句 / $words 词）",
                 body = summary,
                 attachment = attachment,
             )
@@ -297,7 +297,7 @@ class EnglishTeacher {
         val sentencesWithIssues = entries.count { it.corrections.isNotEmpty() }
 
         return buildString {
-            appendLine("# 译键 · 英语学习报告")
+            appendLine("# 咕咕输入法 · 英语学习报告")
             appendLine()
             appendLine("生成时间：${df.format(Date())}")
             appendLine()
@@ -351,7 +351,7 @@ class EnglishTeacher {
             }
             appendLine("---")
             appendLine()
-            appendLine("_由译键自动生成。坚持用英文输入，报告会越来越短。_")
+            appendLine("_由咕咕输入法自动生成。坚持用英文输入，报告会越来越短。_")
         }
     }
 

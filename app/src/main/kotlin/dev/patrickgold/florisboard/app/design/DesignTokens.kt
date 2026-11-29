@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 译键 design tokens — 「安静的纸与清晰的墨」.
+ * 咕咕输入法 design tokens — 「安静的纸与清晰的墨」.
  *
  * This app is not a course. The real scenario is: someone is in a chat, types a line of
  * English, wants the natural phrasing, and carries on. Borrowing a gamified course's visual

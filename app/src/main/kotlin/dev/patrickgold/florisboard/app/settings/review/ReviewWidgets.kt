@@ -267,7 +267,7 @@ internal fun ExerciseDetail(
             Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
                 DetailSection("来源") {
                     Text(
-                        text = "$dateText · 你当时在译键里输入",
+                        text = "$dateText · 你当时在咕咕输入法里输入",
                         fontSize = 11.sp,
                         color = duoTextMuted(),
                     )

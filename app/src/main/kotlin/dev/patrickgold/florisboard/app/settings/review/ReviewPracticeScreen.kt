@@ -419,7 +419,7 @@ private fun SessionEmptyState() {
         Spacer(modifier = Modifier.height(12.dp))
         Text("今日没有待复习的卡片", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(6.dp))
-        Text("平时用译键翻译的句子会自动变成卡片。", style = YijianTheme.type.small, color = YijianTheme.colors.inkMuted)
+        Text("平时用咕咕输入法翻译的句子会自动变成卡片。", style = YijianTheme.type.small, color = YijianTheme.colors.inkMuted)
     }
 }
 

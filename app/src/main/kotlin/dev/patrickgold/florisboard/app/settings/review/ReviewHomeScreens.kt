@@ -277,7 +277,7 @@ fun ReviewHistoryScreen() {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "还没有练习记录。用译键翻译几句英文，这里就会有内容了。",
+                    text = "还没有练习记录。用咕咕输入法翻译几句英文，这里就会有内容了。",
                     fontSize = 14.sp,
                     color = duoTextMuted(),
                     modifier = Modifier.padding(32.dp),

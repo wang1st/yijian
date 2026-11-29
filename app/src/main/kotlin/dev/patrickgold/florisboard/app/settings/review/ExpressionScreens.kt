@@ -92,7 +92,7 @@ fun ExpressionLibraryScreen() {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    "还没有积累表达。用译键翻译时，模型给出的更地道说法会存到这里。",
+                    "还没有积累表达。用咕咕输入法翻译时，模型给出的更地道说法会存到这里。",
                     style = type.small,
                     color = colors.inkMuted,
                     modifier = Modifier.padding(Space.xxl),

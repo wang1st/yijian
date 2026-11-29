@@ -96,7 +96,7 @@ fun MainHomeScreen() {
     }
 
     FlorisScreenNg(
-        title = "译键",
+        title = "咕咕输入法",
         previewFieldVisible = false,
         navigationIconVisible = false,
         mainNavigationVisible = true,

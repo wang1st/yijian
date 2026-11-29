@@ -161,7 +161,7 @@ fun MistakePracticeScreen() {
                     Text("没有要复习的错题", style = type.title, color = colors.ink)
                     Spacer(modifier = Modifier.height(Space.sm))
                     Text(
-                        "用译键翻译时被纠正过的句子会出现在这里。",
+                        "用咕咕输入法翻译时被纠正过的句子会出现在这里。",
                         style = type.small,
                         color = colors.inkMuted,
                     )

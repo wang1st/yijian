@@ -65,7 +65,7 @@ enum class MainTab(
     val label: String,
     val icon: ImageVector,
 ) {
-    HOME("译键", Icons.Outlined.Translate),
+    HOME("咕咕", Icons.Outlined.Translate),
     REVIEW("复习", Icons.Outlined.School),
     STATS("报告", YijianIcons.BarChart),
     SETTINGS("设置", Icons.Outlined.Settings),

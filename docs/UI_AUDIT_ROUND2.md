@@ -1,4 +1,4 @@
-# 译键 UI 核查报告
+# 咕咕输入法 UI 核查报告
 
 按 `android-design`（Material 3 Expressive 设计判断）与 `impeccable`（工艺审查）的标准做的第二轮核查。数据来自代码扫描，不是印象。
 
