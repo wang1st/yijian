@@ -52,10 +52,10 @@ import androidx.compose.ui.unit.sp
 import dev.patrickgold.florisboard.app.LocalNavController
 import dev.patrickgold.florisboard.app.Routes
 import dev.patrickgold.florisboard.app.components.FlorisScreenNg
-import dev.patrickgold.florisboard.ime.translation.EnglishTeacher
-import dev.patrickgold.florisboard.ime.translation.review.GeneratedCard
-import dev.patrickgold.florisboard.ime.translation.review.ReviewAi
-import dev.patrickgold.florisboard.ime.translation.review.ReviewStore
+import dev.patrickgold.florisboard.yijian.learner.report.EnglishTeacher
+import dev.patrickgold.florisboard.yijian.learner.practice.GeneratedCard
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewAi
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewStore
 import kotlinx.coroutines.launch
 
 /**

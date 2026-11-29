@@ -38,9 +38,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
-import dev.patrickgold.florisboard.ime.translation.AudioPlayer
-import dev.patrickgold.florisboard.ime.translation.SpeechClient
-import dev.patrickgold.florisboard.ime.translation.review.ReviewCard
+import dev.patrickgold.florisboard.yijian.core.speak.AudioPlayer
+import dev.patrickgold.florisboard.yijian.core.speak.SpeechClient
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewCard
 import dev.patrickgold.florisboard.lib.devtools.flogError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

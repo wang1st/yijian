@@ -43,9 +43,9 @@ import androidx.compose.ui.unit.dp
 import dev.patrickgold.florisboard.app.components.FlorisScreenNg
 import dev.patrickgold.florisboard.app.design.Space
 import dev.patrickgold.florisboard.app.design.YijianTheme
-import dev.patrickgold.florisboard.ime.translation.EnglishTeacher
-import dev.patrickgold.florisboard.ime.translation.mistake.MistakePoint
-import dev.patrickgold.florisboard.ime.translation.mistake.MistakeStore
+import dev.patrickgold.florisboard.yijian.learner.report.EnglishTeacher
+import dev.patrickgold.florisboard.yijian.learner.mistakes.MistakePoint
+import dev.patrickgold.florisboard.yijian.learner.mistakes.MistakeStore
 
 /**
  * 错误点 — the screen that answers "am I actually getting better?".

@@ -16,9 +16,9 @@
 
 package dev.patrickgold.florisboard.app.settings.review
 
-import dev.patrickgold.florisboard.ime.translation.mistake.ReviewStatsSource
+import dev.patrickgold.florisboard.yijian.learner.mistakes.ReviewStatsSource
 import androidx.compose.foundation.layout.heightIn
-import dev.patrickgold.florisboard.ime.translation.mistake.MistakeStore
+import dev.patrickgold.florisboard.yijian.learner.mistakes.MistakeStore
 import dev.patrickgold.florisboard.app.design.Shape
 import androidx.compose.foundation.background
 import dev.patrickgold.florisboard.app.design.YijianTheme
@@ -57,10 +57,10 @@ import androidx.compose.ui.unit.sp
 import dev.patrickgold.florisboard.app.LocalNavController
 import dev.patrickgold.florisboard.app.Routes
 import dev.patrickgold.florisboard.app.components.FlorisScreenNg
-import dev.patrickgold.florisboard.ime.translation.mistake.MistakePoint
-import dev.patrickgold.florisboard.ime.translation.review.ReviewCard
-import dev.patrickgold.florisboard.ime.translation.mistake.ReviewStats
-import dev.patrickgold.florisboard.ime.translation.review.ReviewStore
+import dev.patrickgold.florisboard.yijian.learner.mistakes.MistakePoint
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewCard
+import dev.patrickgold.florisboard.yijian.learner.mistakes.ReviewStats
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

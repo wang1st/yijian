@@ -44,7 +44,7 @@ import dev.patrickgold.florisboard.ime.keyboard3.interaction.LocalInteractionCon
 import dev.patrickgold.florisboard.ime.nlp.ClipboardSuggestionCandidate
 import dev.patrickgold.florisboard.ime.nlp.SuggestionCandidate
 import dev.patrickgold.florisboard.ime.theme.FlorisImeUi
-import dev.patrickgold.florisboard.ime.translation.TranslationSuggestionCandidate
+import dev.patrickgold.florisboard.yijian.core.translate.TranslationSuggestionCandidate
 import dev.patrickgold.florisboard.nlpManager
 import dev.patrickgold.florisboard.subtypeManager
 import dev.patrickgold.jetpref.datastore.model.collectAsState

@@ -13,12 +13,12 @@ import androidx.compose.ui.platform.LocalContext
 import dev.patrickgold.florisboard.app.components.FlorisScreenNg
 import dev.patrickgold.florisboard.app.design.Space
 import dev.patrickgold.florisboard.app.design.YijianTheme
-import dev.patrickgold.florisboard.ime.translation.review.*
+import dev.patrickgold.florisboard.yijian.learner.practice.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import dev.patrickgold.florisboard.ime.translation.EnglishTeacher
+import dev.patrickgold.florisboard.yijian.learner.report.EnglishTeacher
 import org.json.JSONObject
 import java.util.UUID
 

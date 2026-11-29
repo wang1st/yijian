@@ -17,12 +17,12 @@
 package dev.patrickgold.florisboard.app.settings.review
 
 import androidx.compose.runtime.mutableStateOf
-import dev.patrickgold.florisboard.ime.translation.review.DiffResult
-import dev.patrickgold.florisboard.ime.translation.review.Grade
-import dev.patrickgold.florisboard.ime.translation.review.ReviewAi
-import dev.patrickgold.florisboard.ime.translation.review.WordDiff
-import dev.patrickgold.florisboard.ime.translation.review.MistakeTracker
-import dev.patrickgold.florisboard.ime.translation.review.ReviewCard
+import dev.patrickgold.florisboard.yijian.learner.practice.DiffResult
+import dev.patrickgold.florisboard.yijian.learner.practice.Grade
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewAi
+import dev.patrickgold.florisboard.yijian.learner.practice.WordDiff
+import dev.patrickgold.florisboard.yijian.learner.mistakes.MistakeTracker
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewCard
 
 /**
  * Phases of a practice session.

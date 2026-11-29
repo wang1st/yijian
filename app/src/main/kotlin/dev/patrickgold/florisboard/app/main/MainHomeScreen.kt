@@ -17,9 +17,9 @@
 package dev.patrickgold.florisboard.app.main
 
 import androidx.compose.foundation.layout.heightIn
-import dev.patrickgold.florisboard.ime.translation.review.PersonalPractice
-import dev.patrickgold.florisboard.ime.translation.review.HomePractice
-import dev.patrickgold.florisboard.ime.translation.EnglishTeacher
+import dev.patrickgold.florisboard.yijian.learner.practice.PersonalPractice
+import dev.patrickgold.florisboard.yijian.learner.practice.HomePractice
+import dev.patrickgold.florisboard.yijian.learner.report.EnglishTeacher
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -58,8 +58,8 @@ import dev.patrickgold.florisboard.app.Routes
 import dev.patrickgold.florisboard.app.components.FlorisScreenNg
 import dev.patrickgold.florisboard.app.design.Space
 import dev.patrickgold.florisboard.app.design.YijianTheme
-import dev.patrickgold.florisboard.ime.translation.mistake.ReviewStats
-import dev.patrickgold.florisboard.ime.translation.mistake.ReviewStatsSource
+import dev.patrickgold.florisboard.yijian.learner.mistakes.ReviewStats
+import dev.patrickgold.florisboard.yijian.learner.mistakes.ReviewStatsSource
 import dev.patrickgold.florisboard.lib.util.InputMethodUtils
 import org.florisboard.lib.compose.stringRes
 

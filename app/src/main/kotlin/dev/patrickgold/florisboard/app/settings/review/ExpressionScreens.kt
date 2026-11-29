@@ -51,8 +51,8 @@ import dev.patrickgold.florisboard.app.components.FlorisScreenNg
 import dev.patrickgold.florisboard.app.design.Shape
 import dev.patrickgold.florisboard.app.design.Space
 import dev.patrickgold.florisboard.app.design.YijianTheme
-import dev.patrickgold.florisboard.ime.translation.mistake.Expression
-import dev.patrickgold.florisboard.ime.translation.mistake.ExpressionStore
+import dev.patrickgold.florisboard.yijian.learner.expressions.Expression
+import dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionStore
 import kotlinx.coroutines.launch
 
 /**

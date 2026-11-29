@@ -16,7 +16,7 @@
 
 package dev.patrickgold.florisboard.app.settings.review
 
-import dev.patrickgold.florisboard.ime.translation.review.ReviewCard
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewCard
 
 /**
  * Exercise types. Rotating them keeps a session from feeling like the same sentence typed over

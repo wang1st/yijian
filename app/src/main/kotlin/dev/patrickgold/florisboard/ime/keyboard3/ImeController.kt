@@ -48,11 +48,11 @@ import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickAction
 import dev.patrickgold.florisboard.ime.nlp.ClipboardSuggestionCandidate
 import dev.patrickgold.florisboard.ime.nlp.SuggestionCandidate
 import dev.patrickgold.florisboard.ime.text.key.KeyVariation
-import dev.patrickgold.florisboard.ime.translation.translationWindow
-import dev.patrickgold.florisboard.ime.translation.replaceTranslation
-import dev.patrickgold.florisboard.ime.translation.TranslationRange
-import dev.patrickgold.florisboard.ime.translation.TranslationManager
-import dev.patrickgold.florisboard.ime.translation.TranslationSuggestionCandidate
+import dev.patrickgold.florisboard.yijian.core.translate.translationWindow
+import dev.patrickgold.florisboard.yijian.core.translate.replaceTranslation
+import dev.patrickgold.florisboard.yijian.core.translate.TranslationRange
+import dev.patrickgold.florisboard.yijian.core.translate.TranslationManager
+import dev.patrickgold.florisboard.yijian.core.translate.TranslationSuggestionCandidate
 import dev.patrickgold.florisboard.lib.FlorisLocale
 import dev.patrickgold.florisboard.lib.devtools.flogDebug
 import kotlinx.coroutines.CoroutineScope
@@ -101,7 +101,7 @@ class ImeController(
     private val expectedContentQueue = ExpectedContentQueue()
     private var emitInterceptor = AtomicReference<EmitInterceptor?>(null)
     private val translationManager = TranslationManager(this)
-    val pinyin = dev.patrickgold.florisboard.ime.translation.pinyin.PinyinInput(
+    val pinyin = dev.patrickgold.florisboard.yijian.core.pinyin.PinyinInput(
         FlorisApplication.getHack()
     )
 

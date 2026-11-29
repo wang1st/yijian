@@ -46,8 +46,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import dev.patrickgold.florisboard.app.components.FlorisScreenNg
-import dev.patrickgold.florisboard.ime.translation.review.ReviewStore
-import dev.patrickgold.florisboard.ime.translation.EnglishTeacher
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewStore
+import dev.patrickgold.florisboard.yijian.learner.report.EnglishTeacher
 
 private val StatsGreen = Color(0xFF58CC02)
 private val StatsBlue = Color(0xFF1CB0F6)

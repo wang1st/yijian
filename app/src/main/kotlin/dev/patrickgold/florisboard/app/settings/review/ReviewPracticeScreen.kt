@@ -51,10 +51,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.patrickgold.florisboard.app.components.FlorisScreenNg
-import dev.patrickgold.florisboard.ime.translation.review.Grade
-import dev.patrickgold.florisboard.ime.translation.review.ReviewAi
-import dev.patrickgold.florisboard.ime.translation.review.ReviewCard
-import dev.patrickgold.florisboard.ime.translation.review.ReviewStore
+import dev.patrickgold.florisboard.yijian.learner.practice.Grade
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewAi
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewCard
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewStore
 import kotlinx.coroutines.launch
 
 /**

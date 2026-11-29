@@ -16,8 +16,8 @@
 
 package dev.patrickgold.florisboard.app.settings.translation
 
-import dev.patrickgold.florisboard.ime.translation.ConfigFiles
-import dev.patrickgold.florisboard.ime.translation.ConfigTransfer
+import dev.patrickgold.florisboard.yijian.core.io.ConfigFiles
+import dev.patrickgold.florisboard.yijian.core.io.ConfigTransfer
 import org.json.JSONObject
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers

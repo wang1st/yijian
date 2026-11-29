@@ -1,3 +1,4 @@
+import pathlib
 #!/usr/bin/env python3
 """Focused audit for the review feature.
 
@@ -12,23 +13,8 @@ unambiguous without a full type checker:
 """
 import os, re, sys
 
-FEATURE_FILES = [
-    "app/src/main/kotlin/dev/patrickgold/florisboard/app/settings/review/ReviewTheme.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/app/settings/review/ReviewHomeScreens.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/app/settings/review/ReviewPracticeScreen.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/app/settings/review/ReviewWidgets.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/app/settings/review/ReviewGenerateScreen.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/app/settings/review/PracticeSession.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/app/settings/review/ExerciseTypes.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/ime/translation/review/ReviewStore.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/ime/translation/review/ReviewAi.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/ime/translation/review/MistakeTracker.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/ime/translation/review/WordDiff.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/app/main/MainHomeScreen.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/app/main/MainStatsScreen.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/ime/translation/AtomicFileWrite.kt",
-    "app/src/main/kotlin/dev/patrickgold/florisboard/ime/translation/PracticeExporter.kt",
-]
+FEATURE_FILES = sorted(str(f) for f in
+    pathlib.Path('app/src/main/kotlin/dev/patrickgold/florisboard/yijian').rglob('*.kt'))
 
 issues = []
 

@@ -51,10 +51,10 @@ import dev.patrickgold.florisboard.app.components.FlorisScreenNg
 import dev.patrickgold.florisboard.app.design.Shape
 import dev.patrickgold.florisboard.app.design.Space
 import dev.patrickgold.florisboard.app.design.YijianTheme
-import dev.patrickgold.florisboard.ime.translation.mistake.MistakeSession
-import dev.patrickgold.florisboard.ime.translation.mistake.MistakeStore
-import dev.patrickgold.florisboard.ime.translation.mistake.PointWithExamples
-import dev.patrickgold.florisboard.ime.translation.mistake.RetryQueue
+import dev.patrickgold.florisboard.yijian.learner.mistakes.MistakeSession
+import dev.patrickgold.florisboard.yijian.learner.mistakes.MistakeStore
+import dev.patrickgold.florisboard.yijian.learner.mistakes.PointWithExamples
+import dev.patrickgold.florisboard.yijian.learner.mistakes.RetryQueue
 import kotlinx.coroutines.launch
 
 /**
@@ -84,7 +84,7 @@ fun MistakePracticeScreen() {
     var retryItem by remember { mutableStateOf<PointWithExamples?>(null) }
 
     LaunchedEffect(Unit) {
-        runCatching { dev.patrickgold.florisboard.ime.translation.EnglishTeacher.pruneCleanEntriesStatic() }
+        runCatching { dev.patrickgold.florisboard.yijian.learner.report.EnglishTeacher.pruneCleanEntriesStatic() }
         runCatching { MistakeStore.importFromPracticeLog() }
         val due = MistakeStore.duePoints()
         slots = MistakeSession.build(due)
