@@ -1045,5 +1045,5 @@
     <plurals name="unit__candidates__written">
         <item quantity="other">候选</item>
     </plurals>
-    <string name="yijian__ime_subtype_label">一个反向输出中文的输入法</string>
+    <string name="yijian__ime_subtype_label">英文输入转中文输出</string>
 </resources>

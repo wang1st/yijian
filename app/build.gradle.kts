@@ -82,7 +82,7 @@ configure<ApplicationExtension> {
     }
 
     defaultConfig {
-        applicationId = "com.yijian.ime"
+        applicationId = "com.gugu.ime"
         minSdk = providers.gradleProperty("projectMinSdk").get().toInt()
         targetSdk = providers.gradleProperty("projectTargetSdk").get().toInt()
         versionCode = providers.gradleProperty("projectVersionCode").get().toInt()

@@ -16,6 +16,13 @@
 
 package dev.patrickgold.florisboard.app.settings.translation
 
+import dev.patrickgold.florisboard.ime.translation.ConfigTransfer
+import org.json.JSONObject
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ListItemDefaults
@@ -54,6 +61,27 @@ fun TranslationScreen() {
     val smtpUser by prefs.teacher.smtpUser.collectAsState()
     val smtpPassword by prefs.teacher.smtpPassword.collectAsState()
     val wordThreshold by prefs.teacher.reportWordThreshold.collectAsState()
+
+    val context = LocalContext.current
+    var importResult by remember { mutableStateOf("") }
+    val openDocument = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                importResult = runCatching {
+                    withContext(Dispatchers.IO) {
+                        val text = context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader()?.use { it.readText() } ?: error("读不到文件")
+                        ConfigTransfer.import(JSONObject(text))
+                    }
+                }.fold(
+                    onSuccess = { "已导入 $it 项设置" },
+                    onFailure = { "导入失败：${it.message}" },
+                )
+            }
+        }
+    }
 
     FlorisScreenNg(
         title = stringRes(R.string.settings__translation__title),
@@ -123,6 +151,37 @@ fun TranslationScreen() {
                     value = smtpUser,
                     shapes = ListItemDefaults.segmentedShapes(3, count),
                     onSave = { v -> scope.launch { prefs.teacher.smtpUser.set(v) } },
+                )
+            }
+
+            // Export exists so the API key and SMTP settings survive a reinstall,
+            // a rename of the application id, or a move to another phone.
+            SegmentedListColumn(title = "备份配置") {
+                val count = 2
+                var notice by remember { mutableStateOf("") }
+                Preference(
+                    title = "导出配置",
+                    summary = "生成一个 JSON 文件，含 API Key 和 SMTP 密码（明文）",
+                    shapes = ListItemDefaults.segmentedShapes(0, count),
+                    onClick = {
+                        scope.launch {
+                            notice = runCatching {
+                                withContext(Dispatchers.IO) { ConfigFiles.exportToDownloads(context) }
+                            }.fold(
+                                onSuccess = { "已导出到下载目录：$it" },
+                                onFailure = { "导出失败：${it.message}" },
+                            )
+                        }
+                    },
+                )
+                Preference(
+                    title = "导入配置",
+                    summary = listOf(notice, importResult).filter { it.isNotBlank() }
+                        .joinToString("　").ifBlank { "选择之前导出的 JSON，覆盖当前设置" },
+                    shapes = ListItemDefaults.segmentedShapes(1, count),
+                    onClick = {
+                        openDocument.launch(arrayOf("application/json"))
+                    },
                 )
             }
 
