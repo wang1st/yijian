@@ -16,6 +16,7 @@
 
 package dev.patrickgold.florisboard.app.main
 
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewSnapshot
 import androidx.compose.foundation.background
 import androidx.compose.foundation.background
 import dev.patrickgold.florisboard.app.design.Space
@@ -73,7 +74,7 @@ fun MainStatsScreen() {
 
     LaunchedEffect(Unit) {
         val entries = EnglishTeacher.readEntriesStatic()
-        val snap = ReviewStore.snapshot()
+        val snap: ReviewSnapshot = ReviewStore.snapshot()
         val corrections = entries.flatMap { it.corrections }
         val byTag = corrections.groupBy { it.tag.ifBlank { "其他" } }
             .toList()
