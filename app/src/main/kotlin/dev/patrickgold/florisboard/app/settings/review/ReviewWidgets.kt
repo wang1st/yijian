@@ -16,32 +16,24 @@
 
 package dev.patrickgold.florisboard.app.settings.review
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.VolumeUp
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,73 +55,6 @@ private val prefs by FlorisPreferenceStore
 /** Visual state of a multiple-choice option. */
 enum class ChoiceState { IDLE, CORRECT, WRONG }
 
-/** One tappable answer option, styled like Duolingo's bordered answer cards. */
-@Composable
-internal fun ChoiceRow(text: String, state: ChoiceState, onClick: () -> Unit) {
-    val border = when (state) {
-        ChoiceState.IDLE -> choiceBorder()
-        ChoiceState.CORRECT -> DuoGreen
-        ChoiceState.WRONG -> DuoRed
-    }
-    val bg = when (state) {
-        ChoiceState.IDLE -> duoCardBg()
-        ChoiceState.CORRECT -> DuoGreen.copy(alpha = if (isSystemInDarkTheme()) 0.18f else 0.10f)
-        ChoiceState.WRONG -> DuoRed.copy(alpha = if (isSystemInDarkTheme()) 0.18f else 0.10f)
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
-            .border(if (state == ChoiceState.IDLE) 1.5.dp else 2.5.dp, border, RoundedCornerShape(14.dp))
-            .clickable(enabled = state == ChoiceState.IDLE, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = text,
-                fontSize = 16.sp,
-                lineHeight = 22.sp,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            when (state) {
-                ChoiceState.CORRECT -> Text("✓", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = DuoGreen)
-                ChoiceState.WRONG -> Text("✕", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = DuoRed)
-                ChoiceState.IDLE -> Unit
-            }
-        }
-    }
-}
-
-/** Listening prompt: a big speaker button plus a replay hint. */
-@Composable
-internal fun ListenPrompt(sentence: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(DuoBlue.copy(alpha = 0.15f))
-                .clickable { speakSentence(sentence) },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Outlined.VolumeUp, contentDescription = "再听一次", tint = DuoBlue)
-        }
-        Spacer(modifier = Modifier.width(14.dp))
-        Text(
-            text = "点喇叭可以再听一次",
-            fontSize = 13.sp,
-            color = duoTextMuted(),
-        )
-    }
-}
-
 /** Speaks [text] through the existing TTS pipeline. Fire-and-forget. */
 internal fun speakSentence(text: String) {
     if (text.isBlank()) return
@@ -150,61 +75,6 @@ internal fun typeHint(type: String): String = when (type) {
     "FIX_ERROR" -> "这句话有一处错，选出正确版本"
     "MEANING" -> "这句话是什么意思"
     else -> "把这句话翻回英文"
-}
-
-/** Always-available fallback prompt for the listening exercise. */
-private fun evidenceSpeak(card: ReviewCard): String =
-    card.entry.corrected.ifBlank { card.entry.original }
-
-/**
- * Shows the error this sentence is about, before the question is answered.
- * The learner is meant to fail this point a few times and then stop failing it, so naming the
- * error up front is the whole purpose of the card.
- */
-@Composable
-internal fun MistakeBanner(wrong: String, right: String, why: String, extra: Int) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(DuoGold.copy(alpha = if (isSystemInDarkTheme()) 0.18f else 0.22f))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("⚠", fontSize = 13.sp)
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = "你的易错点",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-            )
-            if (extra > 0) {
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "+$extra",
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = "$wrong  →  $right",
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        if (why.isNotBlank()) {
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = why,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-            )
-        }
-    }
 }
 
 // ---- exercise detail (source + history) ---------------------------------------------

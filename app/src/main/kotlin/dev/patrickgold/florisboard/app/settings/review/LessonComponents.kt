@@ -16,6 +16,12 @@
 
 package dev.patrickgold.florisboard.app.settings.review
 
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -25,12 +31,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -56,7 +57,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -244,110 +244,6 @@ internal fun LessonButton(
     }
 }
 
-/**
- * A full-bleed feedback panel with a square top edge that slides up from the bottom, holding
- * the Continue button inside it. This replaces the old inline feedback block, which appeared
- * abruptly and shifted the layout.
- */
-@Composable
-internal fun FeedbackPanelContent(
-    correct: Boolean,
-    heading: String,
-    detail: String?,
-    aiComment: String?,
-    aiChecking: Boolean,
-    onContinue: () -> Unit,
-) {
-    val dark = isSystemInDarkTheme()
-    val bg = when {
-        !correct -> if (dark) Color(0x33FF4B4B) else DuoWalkingFish
-        else -> if (dark) Color(0x3358CC02) else DuoSeaSponge
-    }
-    val ink = if (correct) DuoGreenShade else DuoRedShade
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(bg)
-            .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 22.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = heading,
-                color = ink,
-                fontSize = 27.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 29.sp,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        if (detail != null) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(text = detail, color = ink, fontSize = 17.sp, lineHeight = 24.sp)
-        }
-        if (aiChecking) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text("AI 正在判分…", color = ink, fontSize = 13.sp)
-        } else if (aiComment != null) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(aiComment, color = ink, fontSize = 15.sp, lineHeight = 21.sp)
-        }
-        Spacer(modifier = Modifier.height(16.dp))
-        LessonButton(
-            text = "继续",
-            enabled = true,
-            onClick = onContinue,
-            tone = if (correct) ActionTone.Correct else ActionTone.Wrong,
-        )
-    }
-}
-
-/** Small coloured category tag above the prompt. */
-@Composable
-internal fun SectionTag(text: String, color: Color) {
-    Text(
-        text = text,
-        color = color,
-        fontSize = 15.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.5.sp,
-    )
-}
-
-/** The 32 dp top bar: progress pill only (no hearts — this app has no lives). */
-@Composable
-internal fun LessonProgressBar(progress: Float, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .height(16.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (isSystemInDarkTheme()) Color(0xFF2E3034) else DuoSwan),
-        ) {
-            // Explicit dp width from the measured constraint: a fractional fillMaxWidth inside a
-            // weighted Box resolves against an unbounded width and renders nothing.
-            Box(
-                modifier = Modifier
-                    .width(maxWidth * progress.coerceIn(0f, 1f))
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(DuoGreen)
-                    // The 3 dp shine inset 4 dp from the top, as measured.
-                    .drawBehind {
-                        drawRoundRect(
-                            color = Color.White.copy(alpha = 0.35f),
-                            topLeft = Offset(0f, 4.dp.toPx()),
-                            size = Size(size.width, 3.dp.toPx()),
-                            cornerRadius = CornerRadius(2.dp.toPx()),
-                        )
-                    },
-            )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(text = label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DuoHare)
-    }
-}
-
 /** A word-bank tile: 46 dp tall, 8 dp padding, flows across the line. */
 @Composable
 internal fun WordTile(text: String, onClick: (() -> Unit)?) {
@@ -416,15 +312,3 @@ internal fun SpeakerButton(onClick: () -> Unit) {
     }
 }
 
-/** A misfire-proof icon button used in the feedback row. */
-@Composable
-internal fun SmallIconButton(icon: ImageVector, tint: Color, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(20.dp)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
-    }
-}
