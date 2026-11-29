@@ -277,9 +277,9 @@ fun MistakePracticeScreen() {
                         BigAction("看答案") { revealed = true }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
-                            BigAction("没想起来", emphasised = false, weight = 1f) { advance(item, false) }
+                            BigAction("没想起来", modifier = Modifier.weight(1f), emphasised = false) { advance(item, false) }
                             Spacer(modifier = Modifier.width(0.dp))
-                            BigAction("记住了", weight = 1f) { advance(item, true) }
+                            BigAction("记住了", modifier = Modifier.weight(1f)) { advance(item, true) }
                         }
                     }
                     Spacer(modifier = Modifier.height(Space.xl))
@@ -324,7 +324,7 @@ private fun Stat(label: String, value: String) {
 @Composable
 private fun BigAction(
     label: String,
-    weight: Float = 1f,
+    modifier: Modifier = Modifier.fillMaxWidth(),
     emphasised: Boolean = true,
     onClick: () -> Unit,
 ) {
@@ -332,7 +332,7 @@ private fun BigAction(
     val type = YijianTheme.type
     Box(
         modifier = Modifier
-            .fillMaxWidth(weight)
+            .then(modifier)
             .height(52.dp)
             .background(if (emphasised) colors.accent else colors.paper, Shape.action)
             .clickable(onClick = onClick),
