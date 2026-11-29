@@ -16,6 +16,7 @@
 
 package dev.patrickgold.florisboard.app
 
+import dev.patrickgold.florisboard.yijian.learner.practice.PersonalPractice
 import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Spring

@@ -16,6 +16,7 @@
 
 package dev.patrickgold.florisboard.yijian.learner.mistakes
 
+import dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionStore
 import dev.patrickgold.florisboard.FlorisApplication
 import dev.patrickgold.florisboard.lib.devtools.flogError
 import kotlinx.coroutines.Dispatchers

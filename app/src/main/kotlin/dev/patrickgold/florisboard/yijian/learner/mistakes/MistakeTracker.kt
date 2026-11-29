@@ -16,6 +16,7 @@
 
 package dev.patrickgold.florisboard.yijian.learner.mistakes
 
+import dev.patrickgold.florisboard.yijian.learner.practice.ReviewCard
 import dev.patrickgold.florisboard.yijian.core.io.atomicRewriteFile
 import dev.patrickgold.florisboard.FlorisApplication
 import dev.patrickgold.florisboard.yijian.learner.report.EnglishTeacher

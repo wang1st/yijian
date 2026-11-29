@@ -16,6 +16,7 @@
 
 package dev.patrickgold.florisboard.app.settings.review
 
+import dev.patrickgold.florisboard.yijian.learner.practice.PersonalPractice
 import dev.patrickgold.florisboard.yijian.learner.mistakes.ReviewStatsSource
 import androidx.compose.foundation.layout.heightIn
 import dev.patrickgold.florisboard.yijian.learner.mistakes.MistakeStore

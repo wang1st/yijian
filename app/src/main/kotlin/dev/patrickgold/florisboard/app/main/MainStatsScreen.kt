@@ -16,6 +16,8 @@
 
 package dev.patrickgold.florisboard.app.main
 
+import dev.patrickgold.florisboard.yijian.core.translate.CorrectionItem
+import dev.patrickgold.florisboard.yijian.learner.report.PracticeEntry
 import dev.patrickgold.florisboard.yijian.learner.practice.ReviewSnapshot
 import androidx.compose.foundation.background
 import androidx.compose.foundation.background
@@ -73,9 +75,9 @@ fun MainStatsScreen() {
     var stats by remember { mutableStateOf<ReportStats?>(null) }
 
     LaunchedEffect(Unit) {
-        val entries = EnglishTeacher.readEntriesStatic()
+        val entries: List<PracticeEntry> = EnglishTeacher.readEntriesStatic()
         val snap: ReviewSnapshot = ReviewStore.snapshot()
-        val corrections = entries.flatMap { it.corrections }
+        val corrections: List<CorrectionItem> = entries.flatMap { it.corrections }
         val byTag = corrections.groupBy { it.tag.ifBlank { "其他" } }
             .toList()
             .sortedByDescending { it.second.size }

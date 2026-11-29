@@ -16,6 +16,11 @@
 
 package dev.patrickgold.florisboard.yijian.core.translate
 
+import dev.patrickgold.florisboard.yijian.learner.report.EnglishTeacher
+import dev.patrickgold.florisboard.yijian.core.speak.AudioPlayer
+import dev.patrickgold.florisboard.yijian.core.speak.VoiceRecorder
+import dev.patrickgold.florisboard.yijian.core.speak.SpeechException
+import dev.patrickgold.florisboard.yijian.core.speak.SpeechClient
 import androidx.compose.ui.graphics.vector.ImageVector
 import dev.patrickgold.florisboard.FlorisApplication
 import dev.patrickgold.florisboard.yijian.learner.practice.PersonalPractice
