@@ -16,6 +16,7 @@
 
 package dev.patrickgold.florisboard.yijian.learner.report
 
+import dev.patrickgold.florisboard.yijian.core.io.atomicRewriteFile
 import dev.patrickgold.florisboard.yijian.core.translate.CorrectionItem
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.lib.devtools.flogError
