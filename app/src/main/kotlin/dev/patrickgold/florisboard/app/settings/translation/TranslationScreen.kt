@@ -69,7 +69,7 @@ fun TranslationScreen() {
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                importResult = runCatching {
+                importResult = runCatching<Int> {
                     withContext(Dispatchers.IO) {
                         val text = context.contentResolver.openInputStream(uri)
                             ?.bufferedReader()?.use { it.readText() } ?: error("读不到文件")
@@ -165,7 +165,7 @@ fun TranslationScreen() {
                     shapes = ListItemDefaults.segmentedShapes(0, count),
                     onClick = {
                         scope.launch {
-                            notice = runCatching {
+                            notice = runCatching<String> {
                                 withContext(Dispatchers.IO) { ConfigFiles.exportToDownloads(context) }
                             }.fold(
                                 onSuccess = { "已导出到下载目录：$it" },
