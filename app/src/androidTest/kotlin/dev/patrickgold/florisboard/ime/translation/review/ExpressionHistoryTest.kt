@@ -5,8 +5,48 @@ import dev.patrickgold.florisboard.yijian.learner.expressions.Expression
 import dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory
 import org.junit.Assert.*
 import org.junit.Test
+import android.graphics.Bitmap
+import android.os.SystemClock
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.navigation.compose.rememberNavController
+import androidx.test.core.app.ActivityScenario
+import dev.patrickgold.florisboard.app.LocalNavController
+import dev.patrickgold.florisboard.app.components.LocalPreviewFieldController
+import dev.patrickgold.florisboard.app.components.PreviewFieldController
+import dev.patrickgold.florisboard.app.settings.review.ExpressionBookScreen
+
 
 class ExpressionHistoryTest {
+    @Test fun expressionBookRendersNaturalEnglishAndCapturesLayout() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val history = ExpressionHistory.shared
+        val now = System.currentTimeMillis()
+        listOf(
+            Expression("Keep copy","Could you set a copy aside for me?","能帮我留一份吗？","","",now),
+            Expression("time leave","What time does the last ferry leave?","最后一班渡轮几点开？","","",now-60000),
+            Expression("nice place","This looks like a lovely place to unwind.","这里看起来很适合放松。","","",now-86400000)
+        ).forEach(history::append)
+        ActivityScenario.launch(ComponentActivity::class.java).use { screen ->
+            screen.onActivity { activity -> activity.setContent {
+                CompositionLocalProvider(LocalNavController provides rememberNavController(),
+                    LocalPreviewFieldController provides PreviewFieldController()) {
+                    ExpressionBookScreen(embedded = false)
+                }
+            } }
+            val deadline = SystemClock.uptimeMillis()+10000
+            while(instrumentation.uiAutomation.rootInActiveWindow
+                    ?.findAccessibilityNodeInfosByText("Could you set a copy aside for me?").isNullOrEmpty()) {
+                assertTrue("Expression book did not render",SystemClock.uptimeMillis()<deadline)
+                SystemClock.sleep(100)
+            }
+            val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+            java.io.File(instrumentation.targetContext.getExternalFilesDir(null),"expression-book.png")
+                .outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
+        }
+    }
+
     @Test fun repeatedImportsKeepSeparateOccurrencesAndUnknownDates() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         ExpressionHistory(context,null).use { db ->

@@ -42,3 +42,13 @@ jobs:
           arch: x86_64
           target: default
           script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.patrickgold.florisboard.ime.translation.TranslationRangeTest,dev.patrickgold.florisboard.ime.keyboard3.DocumentTypingTest,dev.patrickgold.florisboard.ime.translation.review.PersonalPracticeTest,dev.patrickgold.florisboard.ime.translation.review.WordBankTest,dev.patrickgold.florisboard.ime.translation.review.ExpressionHistoryTest
+
+      - name: Save expression book visual check
+        if: always()
+        run: adb pull /sdcard/Android/data/com.yijian.ime/files/expression-book.png /tmp/expression-book.png || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: expression-book-visual
+          path: /tmp/expression-book.png
+          if-no-files-found: ignore
