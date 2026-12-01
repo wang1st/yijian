@@ -281,8 +281,9 @@ fun MistakePracticeScreen() {
                     Spacer(modifier = Modifier.height(Space.lg))
 
                     if (!checked) {
-                        BigAction("检查", enabled = tiles == null || tiles.placed.isNotEmpty()) {
-                            if (tiles == null) advance(item, false) else checked = true
+                        val current = tiles
+                        BigAction("检查", enabled = current == null || current.placed.isNotEmpty()) {
+                            if (current == null) advance(item, false) else checked = true
                         }
                     } else {
                         BigAction("继续") { advance(item, tiles?.isComplete == true) }
