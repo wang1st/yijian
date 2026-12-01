@@ -1,5 +1,6 @@
 package dev.patrickgold.florisboard.ime.translation
 
+import dev.patrickgold.florisboard.yijian.core.translate.*
 import android.os.Build
 import android.text.Selection
 import android.view.inputmethod.ExtractedText
