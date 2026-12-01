@@ -134,7 +134,7 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
                     Icon(Icons.Outlined.ContentCopy,null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                     Text(if (copied) "已复制" else "复制")
                 }
-                Button(onClick = { detail = null; nav.navigate(Routes.Settings.SingleExpression(ExpressionHistory.id(selected))) }) {
+                Button(enabled = selected.translation.isNotBlank(), onClick = { detail = null; nav.navigate(Routes.Settings.SingleExpression(ExpressionHistory.id(selected))) }) {
                     Text("练这一句")
                 }
             }
