@@ -67,7 +67,6 @@ enum class MainTab(
 ) {
     HOME("咕咕", Icons.Outlined.Translate),
     REVIEW("复习", Icons.Outlined.School),
-    STATS("报告", YijianIcons.BarChart),
     SETTINGS("设置", Icons.Outlined.Settings),
     ;
 }
@@ -77,7 +76,6 @@ private fun isOnTab(destination: NavDestination?, tab: MainTab): Boolean {
     return when (tab) {
         MainTab.HOME -> destination.hierarchy.any { it.hasRoute(Routes.Main.Home::class) }
         MainTab.REVIEW -> destination.hierarchy.any { it.hasRoute(Routes.Settings.Review::class) }
-        MainTab.STATS -> destination.hierarchy.any { it.hasRoute(Routes.Main.Stats::class) }
         MainTab.SETTINGS -> destination.hierarchy.any { it.hasRoute(Routes.Settings.Home::class) }
     }
 }
@@ -117,7 +115,6 @@ fun MainNavigationBar() {
                             val route: Any = when (tab) {
                                 MainTab.HOME -> Routes.Main.Home
                                 MainTab.REVIEW -> Routes.Settings.Review
-                                MainTab.STATS -> Routes.Main.Stats
                                 MainTab.SETTINGS -> Routes.Settings.Home
                             }
                             navController.navigate(route) {

@@ -333,7 +333,7 @@ private fun Stat(label: String, value: String) {
  * Word bank answers are rebuilt word by word, so the target has to be one whole sentence:
  * no alternatives ("a / an"), no elision ("Isn't ... nice too?") and at least three words.
  */
-private fun String.isRebuildable(): Boolean {
+internal fun String.isRebuildable(): Boolean {
     if (isBlank()) return false
     if (contains('/') || contains("...") || contains("…")) return false
     if (!any { it.isLetter() }) return false

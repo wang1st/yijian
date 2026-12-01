@@ -384,7 +384,7 @@ object Routes {
             composableWithDeepLink(Settings.ReviewPractice::class) { ReviewPracticeScreen() }
             composableWithDeepLink(Settings.ReviewHistory::class) { ReviewHistoryScreen() }
             composableWithDeepLink(Settings.ReviewGenerate::class) { ReviewGenerateScreen() }
-            composableWithDeepLink(Settings.ReviewMistakes::class) { MistakePracticeScreen() }
+            composableWithDeepLink(Settings.ReviewMistakes::class) { ExpressionPracticeScreen() }
             composableWithDeepLink(Settings.MistakeProgress::class) { MistakeProgressScreen() }
             composableWithDeepLink(Settings.Expressions::class) { ExpressionLibraryScreen() }
             composableWithDeepLink(Settings.PatternPractice::class) { entry ->
