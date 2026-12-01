@@ -47,6 +47,10 @@ internal class TileState(target: String, val seed: Int = Random.nextInt(), resto
     fun remove(index: Int) { placed.remove(index) }
     fun answer() = placed.joinToString(" ") { tiles[it] }
 
+    /** True when every tile the target sentence needs has been placed, in the right order. */
+    val isComplete: Boolean
+        get() = placed.size == words.size && placed.indices.all { tiles[placed[it]] == words[it] }
+
     fun hint() {
         val prefix = placed.zip(words).takeWhile { (index, word) -> tiles[index] == word }.size
         while (placed.size > prefix) placed.removeAt(placed.lastIndex)

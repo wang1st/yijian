@@ -110,6 +110,12 @@ data class MistakeInstance(
     val pointId: String,
     /** The full sentence the user produced. */
     val sourceSentence: String,
+    /**
+     * The same sentence with the mistake fixed. This is the target for the word-tile exercise:
+     * rebuilding it proves the learner remembers the corrected form, without asking them to rate
+     * themselves.
+     */
+    val correctedSentence: String = "",
     /** What they meant, in Chinese. */
     val sourceTranslation: String,
     /** The concrete wrong fragment. */

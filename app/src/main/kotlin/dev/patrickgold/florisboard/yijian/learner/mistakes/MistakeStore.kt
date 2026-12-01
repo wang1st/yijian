@@ -91,6 +91,7 @@ object MistakeStore {
                     MistakeInstance(
                         pointId = o.optString("pointId"),
                         sourceSentence = o.optString("sentence"),
+                        correctedSentence = o.optString("corrected"),
                         sourceTranslation = o.optString("translation"),
                         wrong = o.optString("wrong"),
                         right = o.optString("right"),
@@ -123,6 +124,7 @@ object MistakeStore {
                 arr.put(JSONObject().apply {
                     put("pointId", ins.pointId)
                     put("sentence", ins.sourceSentence)
+                    put("corrected", ins.correctedSentence)
                     put("translation", ins.sourceTranslation)
                     put("wrong", ins.wrong)
                     put("right", ins.right)
@@ -164,6 +166,7 @@ object MistakeStore {
                 val fromErrors = e.corrections.map { c ->
                     MistakeGrouper.Sample(
                         sentence = e.original.ifBlank { e.corrected },
+                        corrected = e.corrected,
                         translation = e.translation,
                         wrong = c.wrong,
                         right = c.right,
@@ -180,6 +183,7 @@ object MistakeStore {
                     listOf(
                         MistakeGrouper.Sample(
                             sentence = e.original.ifBlank { e.corrected },
+                            corrected = e.corrected,
                             translation = e.translation,
                             wrong = e.original.ifBlank { e.corrected },
                             right = e.corrected,
@@ -245,6 +249,7 @@ object MistakeStore {
                             MistakeInstance(
                                 pointId = g.id,
                                 sourceSentence = sample.sentence,
+                                correctedSentence = sample.corrected,
                                 sourceTranslation = sample.translation,
                                 wrong = sample.wrong,
                                 right = sample.right,

@@ -77,7 +77,9 @@ fun MistakePracticeScreen() {
     var phase by remember { mutableStateOf(MistakePhase.LOADING) }
     var slots by remember { mutableStateOf<List<MistakeSession.Slot>>(emptyList()) }
     var index by remember { mutableIntStateOf(0) }
-    var revealed by remember { mutableStateOf(false) }
+    // The sentence to rebuild with word tiles, and whether it has been checked this round.
+    var tiles by remember { mutableStateOf<TileState?>(null) }
+    var checked by remember { mutableStateOf(false) }
     var failures by remember { mutableStateOf<List<PointWithExamples>>(emptyList()) }
     val retries = remember { RetryQueue() }
     // Bumped whenever the retry queue changes, so the current item recomputes.
@@ -119,7 +121,8 @@ fun MistakePracticeScreen() {
         }
         scope.launch {
             MistakeStore.recordReview(item.point.id, correct)
-            revealed = false
+            tiles = null
+            checked = false
             if (inRetryTail) {
                 val next = retries.next()
                 retryItem = next
@@ -202,87 +205,73 @@ fun MistakePracticeScreen() {
                         Text(item.point.label, style = type.display, color = colors.ink)
                         Spacer(modifier = Modifier.height(Space.lg))
 
-                        if (!revealed) {
+                        // Rebuild the corrected sentence with word tiles. Whether the learner
+                        // still remembers the point is answered by the tiles themselves, not by
+                        // asking them to rate how they feel.
+                        val target = item.examples.firstOrNull()?.correctedSentence.orEmpty()
+                            .ifBlank { item.point.correctForm }
+                        if (target.isNotBlank()) {
+                            val state = tiles ?: TileState(target).also { tiles = it }
+                            WordBankAnswer(
+                                state = state,
+                                editable = !checked,
+                                showHint = checked,
+                            )
+                        } else {
                             Text(
-                                "想清楚正确的说法，再看答案",
+                                "这个用法没有完整例句，先看说明",
                                 style = type.small,
                                 color = colors.inkMuted,
                             )
-                        } else {
-                            val wrong = item.point.wrongForms.firstOrNull()
-                            val isUpgrade = item.point.kind == "说法"
-                            if (isUpgrade) {
-                                // An upgrade, not an error: show what was said and what a
-                                // native speaker would say, without a correction arrow that
-                                // implies the first was wrong.
-                                if (wrong != null) {
-                                    Text(
-                                        text = "你当时的说法",
-                                        style = type.label,
-                                        color = colors.inkMuted,
-                                    )
-                                    Spacer(modifier = Modifier.height(Space.xs))
-                                    Text(wrong, style = type.body, color = colors.ink)
-                                    Spacer(modifier = Modifier.height(Space.md))
-                                }
-                                if (item.point.correctForm.isNotBlank()) {
-                                    Text(
-                                        text = "更地道",
-                                        style = type.label,
-                                        color = colors.positive,
-                                    )
-                                    Spacer(modifier = Modifier.height(Space.xs))
-                                    Text(item.point.correctForm, style = type.title, color = colors.ink)
-                                }
-                            } else if (wrong != null && item.point.correctForm.isNotBlank()) {
-                                Text(
-                                    text = "$wrong  →  ${item.point.correctForm}",
-                                    style = type.title,
-                                    color = colors.ink,
-                                )
-                                Spacer(modifier = Modifier.height(Space.md))
+                        }
+
+                        if (checked) {
+                            Spacer(modifier = Modifier.height(Space.lg))
+                            val right = tiles?.isComplete == true
+                            Text(
+                                text = if (right) "拼对了" else "再看看正确写法",
+                                style = type.label,
+                                color = if (right) colors.positive else colors.inkMuted,
+                            )
+                            Spacer(modifier = Modifier.height(Space.xs))
+                            if (right) {
+                                Text(item.point.label, style = type.title, color = colors.ink)
+                            } else {
+                                Text(item.point.correctForm, style = type.title, color = colors.ink)
                             }
                             if (item.point.explanation.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(Space.sm))
                                 Text(item.point.explanation, style = type.body, color = colors.ink)
-                                Spacer(modifier = Modifier.height(Space.lg))
                             }
+                            Spacer(modifier = Modifier.height(Space.lg))
                             Row(horizontalArrangement = Arrangement.spacedBy(Space.xxl)) {
                                 Stat("错过", "${item.point.occurrences} 次")
-                                Stat(
-                                    "最近",
-                                    if (item.point.history.isEmpty()) "—" else "${item.point.recentAccuracy}%",
-                                )
+                                Stat("最近", if (item.point.history.isEmpty()) "—" else "${item.point.recentAccuracy}%")
                                 Stat("连对", "${item.point.correctStreak}")
                             }
                         }
 
-                        if (item.examples.size > 1) {
-                            Spacer(modifier = Modifier.height(Space.xl))
-                            Text("也在这些句子里错过", style = type.label, color = colors.inkMuted)
-                            Spacer(modifier = Modifier.height(Space.sm))
-                            item.examples.drop(1).forEach { ex ->
-                                Text(
-                                    text = "· ${ex.sourceSentence}",
-                                    style = type.small,
-                                    color = colors.inkMuted,
-                                )
-                                Spacer(modifier = Modifier.height(Space.xs))
-                            }
+                        Spacer(modifier = Modifier.height(Space.xl))
+                        Text("也在这些句子里错过", style = type.label, color = colors.inkMuted)
+                        Spacer(modifier = Modifier.height(Space.sm))
+                        item.examples.drop(1).forEach { ex ->
+                            Text(
+                                text = "· ${ex.sourceSentence}",
+                                style = type.small,
+                                color = colors.inkMuted,
+                            )
+                            Spacer(modifier = Modifier.height(Space.xs))
                         }
                     }
 
                     Spacer(modifier = Modifier.height(Space.lg))
 
-                    if (!revealed) {
-                        BigAction("看答案") { revealed = true }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(Space.md),
-                        ) {
-                            BigAction("没想起来", modifier = Modifier.weight(1f), emphasised = false) { advance(item, false) }
-                            BigAction("记住了", modifier = Modifier.weight(1f)) { advance(item, true) }
+                    if (!checked) {
+                        BigAction("检查", enabled = tiles?.isComplete == true || tiles == null) {
+                            if (tiles == null) advance(item, false) else checked = true
                         }
+                    } else {
+                        BigAction("继续") { advance(item, tiles?.isComplete == true) }
                     }
                     Spacer(modifier = Modifier.height(Space.xl))
                 }
@@ -328,6 +317,7 @@ private fun BigAction(
     label: String,
     modifier: Modifier = Modifier.fillMaxWidth(),
     emphasised: Boolean = true,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = YijianTheme.colors
@@ -336,15 +326,26 @@ private fun BigAction(
         modifier = Modifier
             .then(modifier)
             .height(52.dp)
-            .background(if (emphasised) colors.accent else colors.paper, Shape.action)
-            .clickable(onClick = onClick),
+            .background(
+                when {
+                    !enabled -> colors.rule
+                    emphasised -> colors.accent
+                    else -> colors.paper
+                },
+                Shape.action,
+            )
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = type.body,
             fontWeight = FontWeight.Medium,
-            color = if (emphasised) colors.onAccent else colors.inkMuted,
+            color = when {
+                !enabled -> colors.inkMuted
+                emphasised -> colors.onAccent
+                else -> colors.inkMuted
+            },
         )
     }
 }

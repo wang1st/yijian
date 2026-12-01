@@ -36,6 +36,8 @@ object MistakeGrouper {
     /** One correction lifted from the practice log. */
     data class Sample(
         val sentence: String,
+        /** The full corrected sentence, when the model produced one. */
+        val corrected: String = "",
         val translation: String,
         val wrong: String,
         val right: String,
