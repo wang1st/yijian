@@ -208,8 +208,16 @@ fun MistakePracticeScreen() {
                         // Rebuild the corrected sentence with word tiles. Whether the learner
                         // still remembers the point is answered by the tiles themselves, not by
                         // asking them to rate how they feel.
-                        val target = item.examples.firstOrNull()?.correctedSentence.orEmpty()
-                            .ifBlank { item.point.correctForm }
+                        //
+                        // The target must be a whole sentence: a correctForm like
+                        // "Isn't ... nice too?" is a fragment and cannot be rebuilt from tiles.
+                        // Older exports predate correctedSentence, so fall back to the sentence
+                        // the learner actually wrote.
+                        val ex = item.examples.firstOrNull()
+                        val target = sequenceOf(
+                            ex?.correctedSentence.orEmpty(),
+                            ex?.sourceSentence.orEmpty(),
+                        ).map { it.trim() }.firstOrNull { it.isRebuildable() }.orEmpty()
                         if (target.isNotBlank()) {
                             val state = tiles ?: TileState(target).also { tiles = it }
                             WordBankAnswer(
@@ -237,7 +245,13 @@ fun MistakePracticeScreen() {
                             if (right) {
                                 Text(item.point.label, style = type.title, color = colors.ink)
                             } else {
-                                Text(item.point.correctForm, style = type.title, color = colors.ink)
+                                // Show the sentence they were asked to rebuild, so they can
+                                // compare it with what they placed.
+                                Text(
+                                    text = target.ifBlank { item.point.correctForm },
+                                    style = type.title,
+                                    color = colors.ink,
+                                )
                             }
                             if (item.point.explanation.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(Space.sm))
@@ -267,7 +281,7 @@ fun MistakePracticeScreen() {
                     Spacer(modifier = Modifier.height(Space.lg))
 
                     if (!checked) {
-                        BigAction("检查", enabled = tiles?.isComplete == true || tiles == null) {
+                        BigAction("检查", enabled = tiles == null || tiles.placed.isNotEmpty()) {
                             if (tiles == null) advance(item, false) else checked = true
                         }
                     } else {
@@ -313,6 +327,19 @@ private fun Stat(label: String, value: String) {
 }
 
 @Composable
+/**
+ * True when a string can serve as a word-tile target.
+ *
+ * Word bank answers are rebuilt word by word, so the target has to be one whole sentence:
+ * no alternatives ("a / an"), no elision ("Isn't ... nice too?") and at least three words.
+ */
+private fun String.isRebuildable(): Boolean {
+    if (isBlank()) return false
+    if (contains('/') || contains("...") || contains("…")) return false
+    if (!any { it.isLetter() }) return false
+    return split(Regex("\\s+")).size >= 3
+}
+
 private fun BigAction(
     label: String,
     modifier: Modifier = Modifier.fillMaxWidth(),
