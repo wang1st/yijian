@@ -21,7 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.navigation.compose.LocalNavController
+import dev.patrickgold.florisboard.app.LocalNavController
 import dev.patrickgold.florisboard.app.components.FlorisScreenNg
 import dev.patrickgold.florisboard.app.design.Space
 import dev.patrickgold.florisboard.app.design.YijianTheme
