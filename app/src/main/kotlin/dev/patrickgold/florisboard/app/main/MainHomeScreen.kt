@@ -164,7 +164,21 @@ fun MainHomeScreen() {
             } else if (snapshot != null && snapshot.sources == 0 && focus == null) {
                 PrimaryAction("导入个人练习库") { navController.navigate(Routes.Settings.PersonalPractice) }
             } else if (snapshot != null) {
-                Text("今天的场景已练完", style = type.body, color = colors.inkMuted)
+                // Every scenario was answered today and pushed its skill's next-due date into the
+                // future, so the picker returns nothing. That is correct spacing, not an empty
+                // state — say what is actually happening and let the learner practise again now
+                // without credits (a second pass today adds no new evidence).
+                Text("今天的场景都练过了", style = type.body, color = colors.inkMuted)
+                Spacer(modifier = Modifier.height(Space.sm))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { navController.navigate(Routes.Settings.PersonalPractice) },
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text("再练一遍", style = type.body, color = colors.ink)
+                }
             }
 
             Spacer(modifier = Modifier.height(Space.sm))
@@ -199,6 +213,21 @@ fun MainHomeScreen() {
                         "连续" to "${st.streakDays} 天",
                     ),
                 )
+                if (st.almostPoints > 0) {
+                    Spacer(modifier = Modifier.height(Space.sm))
+                    Text(
+                        text = "其中 ${st.almostPoints} 个再过一两次就掌握了",
+                        style = type.small, color = colors.inkMuted,
+                    )
+                } else if (st.openPoints > 0) {
+                    // The number looks frozen otherwise: five correct reviews in a row are needed,
+                    // and the home screen never says so.
+                    Spacer(modifier = Modifier.height(Space.sm))
+                    Text(
+                        text = "每个用法连对 5 次算掌握，之后会拉长复习间隔",
+                        style = type.small, color = colors.inkMuted,
+                    )
+                }
 
                 if (st.expressions > 0) {
                     Spacer(modifier = Modifier.height(Space.lg))

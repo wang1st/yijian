@@ -46,6 +46,8 @@ data class ReviewStats(
     val openPoints: Int,
     /** Points at least five correct in a row. */
     val masteredPoints: Int,
+    /** Points with three or four correct in a row: one or two reviews from mastery. */
+    val almostPoints: Int = 0,
     val totalPoints: Int,
     /** Points reviewed today. */
     val reviewedToday: Int,
@@ -129,6 +131,7 @@ object ReviewStatsSource {
                 ReviewStats(
                     openPoints = points.count { !it.mastered },
                     masteredPoints = points.count { it.mastered },
+                    almostPoints = points.count { !it.mastered && it.correctStreak >= 3 },
                     totalPoints = points.size,
                     reviewedToday = today?.reviewed ?: 0,
                     correctToday = today?.correct ?: 0,

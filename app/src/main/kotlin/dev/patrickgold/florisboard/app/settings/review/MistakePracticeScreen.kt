@@ -276,9 +276,11 @@ fun MistakePracticeScreen() {
                     if (!revealed) {
                         BigAction("看答案") { revealed = true }
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Space.md),
+                        ) {
                             BigAction("没想起来", modifier = Modifier.weight(1f), emphasised = false) { advance(item, false) }
-                            Spacer(modifier = Modifier.width(0.dp))
                             BigAction("记住了", modifier = Modifier.weight(1f)) { advance(item, true) }
                         }
                     }

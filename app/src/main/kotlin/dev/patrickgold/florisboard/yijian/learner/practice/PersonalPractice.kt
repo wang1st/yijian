@@ -108,11 +108,27 @@ internal class PersonalPractice(context: Context, name: String? = "personal_prac
             if (!c.moveToFirst()) null else Scenario(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
                 c.getString(4),c.getInt(5),c.getString(6),c.getInt(7),c.getString(8),c.getInt(9))
         }
+        // Nothing is due today: every skill answered recently was pushed into the future. Rather
+        // than show an empty state, offer the least-recently-practised scenario so the learner can
+        // run another pass. Re-answering the same scenario today does not add a second attempt
+        // (attempt.id is unique), so this cannot inflate the schedule or the counts.
+        val fallback = if (task != null) null else db.rawQuery("""
+            SELECT t.id,s.id,s.title,t.prompt,t.reference,
+              (SELECT count(*) FROM evidence WHERE skill=s.id) AS freq, h.outcome,
+              (SELECT count(*) FROM reuse WHERE skill=s.id) AS uses,t.focus,
+              (SELECT count(*) FROM attempt WHERE task=t.id) AS seen
+            FROM task t JOIN skill s ON s.id=t.skill LEFT JOIN schedule h ON h.skill=s.id
+            ORDER BY coalesce(h.due,0), t.id LIMIT 1
+        """.trimIndent(),null).use { c ->
+            if (!c.moveToFirst()) null else Scenario(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
+                c.getString(4),c.getInt(5),c.getString(6),c.getInt(7),c.getString(8),c.getInt(9))
+        }
+        val chosen = task ?: fallback
         val cutoff = (now - 28 * DAY).toString()
         val count = DatabaseUtils.queryNumEntries(db,"source").toInt()
         val graded = DatabaseUtils.queryNumEntries(db,"attempt","time>=? AND outcome IN ('pass','meaning','tone')",arrayOf(cutoff)).toInt()
         val passed = DatabaseUtils.queryNumEntries(db,"attempt","time>=? AND outcome='pass'",arrayOf(cutoff)).toInt()
-        return PracticeSnapshot(count,passed,graded,task)
+        return PracticeSnapshot(count,passed,graded,chosen)
     }
 
     fun homePractice(
