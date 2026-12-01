@@ -56,7 +56,7 @@ fun ExpressionPracticeScreen(embedded: Boolean = false, expressionId: String? = 
                 oldIds.map { id -> all.first { ExpressionHistory.id(it) == id } }
             } else if(expressionId != null) all.filter { ExpressionHistory.id(it) == expressionId }
             else ExpressionStore.reviewQueue(50).filter { it.better.isRebuildable() &&
-                it.translation.isNotBlank() && it.better.split(Regex("\s+")).size <= 18 }.take(3)
+                it.translation.isNotBlank() && it.better.split(Regex("""\s+""")).size <= 18 }.take(3)
             ids = queue.map(ExpressionHistory::id)
             index = if (oldIds == ids) saved?.optInt("index")?.coerceIn(0,queue.size) ?: 0 else 0
             feedback = if(oldIds == ids) saved?.optString("feedback").orEmpty() else ""
