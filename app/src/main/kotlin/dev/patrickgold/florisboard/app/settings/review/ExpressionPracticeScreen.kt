@@ -98,10 +98,8 @@ fun ExpressionPracticeScreen() {
                         Spacer(Modifier.height(Space.xl))
 
                         if (rebuildable) {
-                            Text("点词拼句，再点已选词可撤回", style = type.small, color = colors.inkMuted)
-                            Spacer(Modifier.height(Space.sm))
                             val state = tiles ?: TileState(target).also { tiles = it }
-                            WordBankAnswer(state = state)
+                            WordBankAnswer(state = state, editable = !checked)
                         } else {
                             // A fragment ("have some", "Isn't ... nice too?") cannot be rebuilt
                             // into a sentence; show the answer and let them move on.
