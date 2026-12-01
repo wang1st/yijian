@@ -46,8 +46,14 @@ class ExpressionHistoryTest {
                 SystemClock.sleep(100)
             }
             val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
-            java.io.File(instrumentation.targetContext.getExternalFilesDir(null),"expression-book.png")
-                .outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
+            val bytes = java.io.ByteArrayOutputStream().apply {
+                bitmap.compress(Bitmap.CompressFormat.PNG,100,this)
+            }.toByteArray()
+            val encoded = android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP)
+            encoded.chunked(2500).forEachIndexed { index, chunk ->
+                android.util.Log.i("BookVisual","BOOK_SCREENSHOT_$index=$chunk")
+            }
+
         }
     }
 
