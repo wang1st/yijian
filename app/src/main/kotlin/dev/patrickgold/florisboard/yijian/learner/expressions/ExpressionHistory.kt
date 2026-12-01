@@ -12,6 +12,9 @@ import java.text.Normalizer
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import dev.patrickgold.florisboard.yijian.learner.practice.PersonalPractice
 
 internal class ExpressionHistory(context: Context, name: String? = "expression_history.db") :
     SQLiteOpenHelper(context, name, null, 1) {
@@ -47,13 +50,24 @@ internal class ExpressionHistory(context: Context, name: String? = "expression_h
 
     suspend fun sync() = withContext(Dispatchers.IO) {
         val legacy = ExpressionStore.read()
+        val format = SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.ROOT).apply { isLenient = false }
+        val archived = PersonalPractice.shared.readableDatabase.rawQuery("SELECT data FROM source",null).use { c ->
+            buildList {
+                while(c.moveToNext()) {
+                    val row = JSONObject(c.getString(0))
+                    val timestamp = runCatching { format.parse(row.optString("at"))?.time ?: 0L }.getOrDefault(0L)
+                    add(Expression(row.optString("original"),row.optString("better"),row.optString("translation"),
+                        row.optString("note"),"",timestamp))
+                }
+            }
+        }
         val entries = EnglishTeacher.readEntriesStatic().map {
             Expression(it.original,it.corrected,it.translation,it.note,"",it.timestamp)
         }
         val db = writableDatabase
         db.beginTransaction()
         try {
-            (legacy + entries).forEach(::append)
+            (legacy + entries + archived).forEach(::append)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
