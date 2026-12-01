@@ -74,7 +74,7 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = query, onValueChange = { query = it },
                         modifier = Modifier.weight(1f), singleLine = true,
-                        placeholder = { Text("搜中文意思或英文") },
+                        placeholder = { Text("搜中文或英文", maxLines = 1, fontSize = 14.sp) },
                         leadingIcon = { Icon(Icons.Outlined.Search,null) },
                         trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
                             Icon(Icons.Outlined.Close,"清除搜索")
