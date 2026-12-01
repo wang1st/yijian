@@ -1,5 +1,6 @@
 package dev.patrickgold.florisboard.ime.translation.review
 
+import dev.patrickgold.florisboard.yijian.learner.practice.*
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
