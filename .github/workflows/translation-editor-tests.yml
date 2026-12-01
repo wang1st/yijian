@@ -41,4 +41,4 @@ jobs:
           api-level: 35
           arch: x86_64
           target: default
-          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.patrickgold.florisboard.ime.translation.TranslationRangeTest,dev.patrickgold.florisboard.ime.keyboard3.DocumentTypingTest,dev.patrickgold.florisboard.ime.translation.review.PersonalPracticeTest,dev.patrickgold.florisboard.ime.translation.review.WordBankTest
+          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.patrickgold.florisboard.ime.translation.TranslationRangeTest,dev.patrickgold.florisboard.ime.keyboard3.DocumentTypingTest,dev.patrickgold.florisboard.ime.translation.review.PersonalPracticeTest,dev.patrickgold.florisboard.ime.translation.review.WordBankTest,dev.patrickgold.florisboard.ime.translation.review.ExpressionHistoryTest

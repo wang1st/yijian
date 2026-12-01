@@ -151,15 +151,17 @@ object ExpressionStore {
 
     /** Newest first. */
     suspend fun all(): List<Expression> = withContext(Dispatchers.IO) {
-        mutex.withLock { read().sortedByDescending { it.timestamp } }
+        ExpressionHistory.shared.sync()
+        ExpressionHistory.shared.all()
     }
 
     /** The best material for practise: upgrades the learner has not drilled yet. */
     suspend fun reviewQueue(limit: Int = 10): List<Expression> = withContext(Dispatchers.IO) {
+        ExpressionHistory.shared.sync()
         mutex.withLock {
             val practised = readPractice()
-            read()
-                .filter { it.isUpgrade && (practised.optJSONObject(it.better.lowercase())?.optLong("due") ?: 0L) <= System.currentTimeMillis() }
+            ExpressionHistory.shared.all().distinctBy { key(it) }
+                .filter { (practised.optJSONObject(it.better.lowercase())?.optLong("due") ?: 0L) <= System.currentTimeMillis() }
                 .sortedWith(
                     // Least-practised first, then newest: the goal is coverage, not mastery.
                     compareBy<Expression> { practised.optJSONObject(it.better.lowercase())?.optInt("count") ?: practised.optInt(it.better.lowercase()) }
@@ -174,7 +176,7 @@ object ExpressionStore {
     fun write(expressions: List<Expression>) {
         runCatching {
             val arr = JSONArray()
-            expressions.sortedByDescending { it.timestamp }.take(1000).forEach { e ->
+            expressions.sortedByDescending { it.timestamp }.forEach { e ->
                 arr.put(JSONObject().apply {
                     put("original", e.original)
                     put("better", e.better)
@@ -188,16 +190,17 @@ object ExpressionStore {
         }.onFailure { flogError { "yijian expressions: write failed: ${it.message}" } }
     }
 
-    suspend fun recordPractice(expression: Expression, recalled: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun recordPractice(expression: Expression, recalled: Boolean, attemptId: String? = null) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val history = readPractice()
             val key = expression.better.lowercase()
             val previous = history.optJSONObject(key)
+            if (attemptId != null && previous?.optString("attempt") == attemptId) return@withLock
             val count = previous?.optInt("count") ?: history.optInt(key)
             val streak = if (recalled) (previous?.optInt("streak") ?: 0) + 1 else 0
             val interval = listOf(1, 3, 7, 16, 35)[streak.coerceAtMost(4)]
             history.put(key, JSONObject().put("count", count + 1).put("streak", streak)
-                .put("due", System.currentTimeMillis() + interval * 86_400_000L))
+                .put("attempt", attemptId ?: "").put("due", System.currentTimeMillis() + interval * 86_400_000L))
             atomicRewriteFile(practiceFile, history.toString())
         }
     }

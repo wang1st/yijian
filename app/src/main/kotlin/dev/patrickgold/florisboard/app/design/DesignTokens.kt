@@ -85,9 +85,9 @@ private val LightColors = YijianColors(
     ink = Color(0xFF1A1A1A),
     inkMuted = Color(0xFF6B6B6B),
     rule = Color(0xFFE2E0DA),
-    accent = Color(0xFF2F6B45),     // deep green, closer to ink than to grass
+    accent = Color(0xFF345B80),     // deep green, closer to ink than to grass
     onAccent = Color(0xFFFFFFFF),
-    positive = Color(0xFF2F6B45),
+    positive = Color(0xFF345B80),
     negative = Color(0xFF9B2C2C),
     warning = Color(0xFF8A5A00),
 )
@@ -98,9 +98,9 @@ private val DarkColors = YijianColors(
     ink = Color(0xFFEDEAE4),
     inkMuted = Color(0xFF9A968E),
     rule = Color(0xFF2E2E2E),
-    accent = Color(0xFF7FB08F),     // lifted so it carries on a dark ground
-    onAccent = Color(0xFF10231A),
-    positive = Color(0xFF7FB08F),
+    accent = Color(0xFF9BBBD8),     // lifted so it carries on a dark ground
+    onAccent = Color(0xFF142434),
+    positive = Color(0xFF9BBBD8),
     negative = Color(0xFFD98A8A),
     warning = Color(0xFFD9AE6A),
 )

@@ -119,6 +119,11 @@ class EnglishTeacher {
             val entries = file.readLines().mapNotNull { line ->
                 runCatching { PracticeEntry.fromJson(JSONObject(line)) }.getOrNull()
             }
+            entries.forEach {
+                dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.shared.append(
+                    dev.patrickgold.florisboard.yijian.learner.expressions.Expression(
+                        it.original,it.corrected,it.translation,it.note,"",it.timestamp))
+            }
             val keep = entries.filter { it.corrections.isNotEmpty() || it.note.isNotBlank() }
             val removed = entries.size - keep.size
             if (removed > 0) {
@@ -163,10 +168,11 @@ class EnglishTeacher {
         translation: String,
         corrections: List<CorrectionItem>,
         note: String,
+        timestamp: Long = System.currentTimeMillis(),
     ) {
         if (original.isBlank()) return
         val entry = PracticeEntry(
-            timestamp = System.currentTimeMillis(),
+            timestamp = timestamp,
             original = original,
             corrected = corrected,
             translation = translation,
@@ -183,6 +189,9 @@ class EnglishTeacher {
 
             // Always derive the total from what is actually on disk, so the counter can never
             // drift from the stored records.
+            dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.shared.append(
+                dev.patrickgold.florisboard.yijian.learner.expressions.Expression(
+                    entry.original,entry.corrected,entry.translation,entry.note,"",entry.timestamp))
             val total = readEntries().sumOf { it.wordCount }
             pendingWordCount.value = total
 

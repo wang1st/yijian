@@ -65,8 +65,8 @@ enum class MainTab(
     val label: String,
     val icon: ImageVector,
 ) {
-    HOME("咕咕", Icons.Outlined.Translate),
-    REVIEW("复习", Icons.Outlined.School),
+    HOME("表达簿", Icons.Outlined.Translate),
+    REVIEW("练习", Icons.Outlined.School),
     SETTINGS("设置", Icons.Outlined.Settings),
     ;
 }
@@ -101,7 +101,7 @@ fun MainNavigationBar() {
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MainTab.entries.forEach { tab ->
+            MainTab.entries.filter { it != MainTab.SETTINGS }.forEach { tab ->
                 val selected = isOnTab(currentDestination?.destination, tab)
                 // The rule above the label draws in when a tab becomes active.
                 val ruleWidth by animateFloatAsState(

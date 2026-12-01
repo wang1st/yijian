@@ -216,6 +216,10 @@ object Routes {
         object ExpressionPractice
 
         @Serializable
+        @Deeplink("settings/review/single-expression")
+        data class SingleExpression(val id: String)
+
+        @Serializable
         @Deeplink("settings/review/personal-practice")
         object PersonalPractice
 
@@ -382,15 +386,18 @@ object Routes {
             composableWithDeepLink(Settings.Translation::class) { TranslationScreen() }
             composableWithDeepLink(Settings.Review::class) { ReviewHomeScreen() }
             composableWithDeepLink(Settings.ReviewPractice::class) { ReviewPracticeScreen() }
-            composableWithDeepLink(Settings.ReviewHistory::class) { ReviewHistoryScreen() }
+            composableWithDeepLink(Settings.ReviewHistory::class) { dev.patrickgold.florisboard.app.settings.review.ExpressionBookScreen(embedded = false) }
             composableWithDeepLink(Settings.ReviewGenerate::class) { ReviewGenerateScreen() }
             composableWithDeepLink(Settings.ReviewMistakes::class) { ExpressionPracticeScreen() }
             composableWithDeepLink(Settings.MistakeProgress::class) { MistakeProgressScreen() }
-            composableWithDeepLink(Settings.Expressions::class) { ExpressionLibraryScreen() }
+            composableWithDeepLink(Settings.Expressions::class) { dev.patrickgold.florisboard.app.settings.review.ExpressionBookScreen(embedded = false) }
             composableWithDeepLink(Settings.PatternPractice::class) { entry ->
                 PersonalPracticeScreen(entry.toRoute<Settings.PatternPractice>().patternId)
             }
             composableWithDeepLink(Settings.PersonalPractice::class) { PersonalPracticeScreen() }
+            composableWithDeepLink(Settings.SingleExpression::class) { entry ->
+                ExpressionPracticeScreen(expressionId = entry.toRoute<Settings.SingleExpression>().id)
+            }
             composableWithDeepLink(Settings.ExpressionPractice::class) { ExpressionPracticeScreen() }
 
             composableWithDeepLink(Settings.Typing::class) { TypingScreen() }
