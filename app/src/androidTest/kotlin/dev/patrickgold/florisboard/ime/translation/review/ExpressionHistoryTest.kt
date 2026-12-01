@@ -35,9 +35,13 @@ class ExpressionHistoryTest {
                     ExpressionBookScreen(embedded = false)
                 }
             } }
+            fun showsEnglish(node: android.view.accessibility.AccessibilityNodeInfo?): Boolean {
+                if(node == null) return false
+                if(node.text?.toString() == "Could you set a copy aside for me?") return true
+                return (0 until node.childCount).any { showsEnglish(node.getChild(it)) }
+            }
             val deadline = SystemClock.uptimeMillis()+10000
-            while(instrumentation.uiAutomation.rootInActiveWindow
-                    ?.findAccessibilityNodeInfosByText("Could you set a copy aside for me?").isNullOrEmpty()) {
+            while(!showsEnglish(instrumentation.uiAutomation.rootInActiveWindow)) {
                 assertTrue("Expression book did not render",SystemClock.uptimeMillis()<deadline)
                 SystemClock.sleep(100)
             }
