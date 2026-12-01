@@ -43,12 +43,14 @@ fun ExpressionPracticeScreen(embedded: Boolean = false, expressionId: String? = 
     fun checkpoint() {
         preferences.write(sessionKey, JSONObject().put("ids",JSONArray(ids)).put("index",index)
             .put("seed",state?.seed ?: 0).put("placed",JSONArray(state?.placed.orEmpty()))
-            .put("feedback",feedback).put("outcome",outcome).put("attempt",attempt))
+            .put("day",java.time.LocalDate.now().toString()).put("feedback",feedback).put("outcome",outcome).put("attempt",attempt))
     }
     LaunchedEffect(sessionKey,round) {
         try {
             val all = ExpressionStore.all()
-            val saved = preferences.read(sessionKey)
+            val previous = preferences.read(sessionKey)
+            val completed = previous != null && previous.optInt("index") >= (previous.optJSONArray("ids")?.length() ?: 0)
+            val saved = if(completed && (expressionId != null || previous?.optString("day") != java.time.LocalDate.now().toString())) null else previous
             val oldIds = saved?.getJSONArray("ids")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
             queue = if (oldIds.isNotEmpty() && oldIds.all { id -> all.any { ExpressionHistory.id(it) == id } }) {
                 oldIds.map { id -> all.first { ExpressionHistory.id(it) == id } }

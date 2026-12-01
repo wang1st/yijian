@@ -45,7 +45,7 @@ jobs:
 
       - name: Save expression book visual check
         if: always()
-        run: adb pull /sdcard/Android/data/com.yijian.ime/files/expression-book.png /tmp/expression-book.png || true
+        run: adb pull /sdcard/Android/data/com.gugu.ime/files/expression-book.png /tmp/expression-book.png || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,5 +1,7 @@
 package dev.patrickgold.florisboard.app.settings.review
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -123,7 +125,7 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
     }
     val selected = entries.firstOrNull { ExpressionHistory.id(it) == detail }
     if (selected != null) ModalBottomSheet(onDismissRequest = { detail = null }, containerColor = colors.paper) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 32.dp),
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(selected.better, fontSize = 26.sp, lineHeight = 36.sp, color = colors.ink)
             Text(selected.translation, fontSize = 16.sp, color = colors.inkMuted)
