@@ -327,7 +327,6 @@ private fun Stat(label: String, value: String) {
     }
 }
 
-@Composable
 /**
  * True when a string can serve as a word-tile target.
  *
@@ -341,6 +340,7 @@ private fun String.isRebuildable(): Boolean {
     return split(Regex("\\s+")).size >= 3
 }
 
+@Composable
 private fun BigAction(
     label: String,
     modifier: Modifier = Modifier.fillMaxWidth(),
