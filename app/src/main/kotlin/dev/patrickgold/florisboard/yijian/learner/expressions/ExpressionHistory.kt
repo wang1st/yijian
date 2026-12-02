@@ -70,6 +70,7 @@ internal class ExpressionHistory(context: Context, name: String? = "expression_h
     private suspend fun purgeSources(e: Expression) {
         ExpressionStore.removeOccurrence(e)
         EnglishTeacher.removeOccurrence(e)
+        dev.patrickgold.florisboard.yijian.learner.mistakes.MistakeStore.removeOccurrence(e.timestamp,e.original)
         val archive = PersonalPractice.shared.writableDatabase
         val sourceIds = archive.rawQuery("SELECT id,data FROM source",null).use { c ->
             buildList {
