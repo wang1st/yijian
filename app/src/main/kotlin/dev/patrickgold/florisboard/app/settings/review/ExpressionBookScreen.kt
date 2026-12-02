@@ -64,7 +64,7 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
     }
     val groups = remember(filtered) { filtered.groupBy(ExpressionHistory::day) }
 
-    FlorisScreenNg(title = "表达簿", previewFieldVisible = false, compactAppBar = true,
+    FlorisScreenNg(title = "我的表达", previewFieldVisible = false, compactAppBar = true,
         navigationIconVisible = !embedded, mainNavigationVisible = embedded, background = colors.paper,
         actions = {}
     ) { padding ->

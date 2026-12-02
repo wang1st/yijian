@@ -30,7 +30,7 @@ import dev.patrickgold.florisboard.app.Routes
 import dev.patrickgold.florisboard.app.design.YijianTheme
 
 enum class MainTab(val label: String) {
-    HOME("表达簿"), REVIEW("练习"), SETTINGS("设置")
+    HOME("表达"), REVIEW("练习"), SETTINGS("设置")
 }
 
 @Composable
