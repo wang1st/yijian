@@ -162,7 +162,13 @@ class WordBankTest {
             tapWord(entry.better)
             assertTrue(opened)
             swipe(0.1f,0.95f)
-            waitUntil("deleted row") { removed }
+            try {
+                waitUntil("deleted row") { removed }
+            } catch(e: AssertionError) {
+                val rootNow = automation.rootInActiveWindow
+                val labels = rootNow?.let { descendants(it).mapNotNull { node -> node.text?.toString() }.toList() }
+                throw AssertionError("Delete did not finish; visible=$labels; rowBounds=$bounds; screen=$screenBounds",e)
+            }
             assertNull(history.find(ExpressionHistory.id(entry)))
             history.append(entry)
             assertNull(history.find(ExpressionHistory.id(entry)))

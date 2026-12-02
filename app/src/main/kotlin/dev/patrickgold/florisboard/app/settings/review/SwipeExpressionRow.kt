@@ -54,7 +54,7 @@ internal fun SwipeExpressionRow(entry: Expression, onOpen: () -> Unit, onDeleted
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 onDeleted()
             } catch(e: CancellationException) { throw e }
-            catch(e: Exception) { error = true; deleting = false; reset() }
+            catch(e: Exception) { android.util.Log.e("ExpressionErase","Failed to erase occurrence",e); error = true; deleting = false; reset() }
         }
     }
     Box(Modifier.fillMaxWidth().onSizeChanged { width = it.width.coerceAtLeast(1) }) {
