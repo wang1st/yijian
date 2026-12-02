@@ -157,6 +157,8 @@ object ExpressionStore {
 
     /** The best material for practise: upgrades the learner has not drilled yet. */
     suspend fun reviewQueue(limit: Int = 10): List<Expression> = withContext(Dispatchers.IO) {
+        require(limit >= 0)
+        if(limit == 0) return@withContext emptyList()
         ExpressionHistory.shared.sync()
         mutex.withLock {
             val practised = readPractice()

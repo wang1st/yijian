@@ -26,8 +26,10 @@ internal class ExpressionHistory(context: Context, name: String? = "expression_h
     companion object {
         private const val SYNC_PREFS = "expression_history_sources"
         internal fun archiveChanged(context: Context) {
-            val prefs = context.getSharedPreferences(SYNC_PREFS,Context.MODE_PRIVATE)
-            prefs.edit().putLong("archive",prefs.getLong("archive",0)+1).commit()
+            synchronized(ExpressionHistory::class.java) {
+                val prefs = context.getSharedPreferences(SYNC_PREFS,Context.MODE_PRIVATE)
+                prefs.edit().putLong("archive",prefs.getLong("archive",0)+1).commit()
+            }
         }
         val shared by lazy { ExpressionHistory(FlorisApplication.getHack()) }
         fun id(e: Expression): String = MessageDigest.getInstance("SHA-256")

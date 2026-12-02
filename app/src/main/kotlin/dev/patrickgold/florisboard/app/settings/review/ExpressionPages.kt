@@ -25,6 +25,7 @@ internal class ExpressionPages : ViewModel() {
         private set
     var revision: Long = -1
         private set
+    private var failedFirst = false
     private var generation = 0
     private var filter = "" to ""
     private var cursor: ExpressionHistory.Cursor? = null
@@ -39,6 +40,7 @@ internal class ExpressionPages : ViewModel() {
         if(changedFilter) entries = emptyList()
         loading = true
         error = false
+        failedFirst = false
         try {
             val (page, any) = withContext(Dispatchers.IO) {
                 ExpressionHistory.shared.page(query,date) to ExpressionHistory.shared.hasEntries()
@@ -51,7 +53,7 @@ internal class ExpressionPages : ViewModel() {
             loaded = true
             revision = ExpressionHistory.shared.revision
         } catch(e: CancellationException) { throw e }
-        catch(e: Exception) { if(request == generation) error = true }
+        catch(e: Exception) { if(request == generation) { error = true; failedFirst = true } }
         finally { if(request == generation) loading = false }
     }
 
@@ -73,7 +75,7 @@ internal class ExpressionPages : ViewModel() {
     }
 
     suspend fun retry() {
-        if(entries.isEmpty()) first(filter.first,filter.second,force = true)
+        if(failedFirst || entries.isEmpty()) first(filter.first,filter.second,force = true)
         else { error = false; more() }
     }
 

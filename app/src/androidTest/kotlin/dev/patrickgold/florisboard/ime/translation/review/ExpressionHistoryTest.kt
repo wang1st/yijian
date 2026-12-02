@@ -103,6 +103,30 @@ class ExpressionHistoryTest {
         assertNull(db.find(ExpressionHistory.id(e)))
     }
 
+    @Test fun pagingStateAppendsAndRetainsItsLoadedWindow() = kotlinx.coroutines.runBlocking {
+        val db = ExpressionHistory.shared
+        repeat(111) {
+            db.append(Expression("pagingfixture $it","Fixture phrase $it","分页测试","","",1600000000000L+it))
+        }
+        val state = dev.patrickgold.florisboard.app.settings.review.ExpressionPages()
+        state.first("pagingfixture","")
+        assertEquals(40,state.entries.size)
+        assertTrue(state.hasMore)
+        assertFalse(state.loading)
+        state.more()
+        assertEquals(80,state.entries.size)
+        state.more()
+        assertEquals(111,state.entries.size)
+        assertFalse(state.hasMore)
+        val retained = state.entries
+        state.first("pagingfixture","")
+        assertSame(retained,state.entries)
+        state.first("missingfixture","")
+        assertTrue(state.entries.isEmpty())
+        assertTrue(state.hasAny)
+        assertFalse(state.hasMore)
+    }
+
     @Test fun cursorPagesStayBoundedAndStableWhenRowsChange() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         ExpressionHistory(context,null).use { db ->
