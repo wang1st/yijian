@@ -57,15 +57,8 @@ internal fun SwipeExpressionRow(entry: Expression, onOpen: () -> Unit, onDeleted
             catch(e: Exception) { android.util.Log.e("ExpressionErase","Failed to erase occurrence",e); error = true; deleting = false; reset() }
         }
     }
-    Box(Modifier.fillMaxWidth().onSizeChanged { width = it.width.coerceAtLeast(1) }) {
-        if(offset > 0) Row(Modifier.matchParentSize().background(colors.negative.copy(alpha = 0.12f)).padding(start = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Outlined.DeleteOutline,null,tint = colors.negative)
-            Text(if(offset > width*0.55f) "松开删除" else "右滑删除",color = colors.negative,fontSize = 14.sp)
-        }
-        Column(Modifier.fillMaxWidth().offset { IntOffset(offset.roundToInt(),0) }.background(colors.paper)
-            .semantics { customActions = listOf(CustomAccessibilityAction("删除这条表达") { erase(); true }) }
-            .pointerInput(entry,deleting) {
+    Box(Modifier.fillMaxWidth().onSizeChanged { width = it.width.coerceAtLeast(1) }
+.pointerInput(entry,deleting) {
                 if(!deleting) detectHorizontalDragGestures(
                     onDragStart = { settling?.cancel(); error = false },
                     onDragCancel = { reset() },
@@ -74,7 +67,16 @@ internal fun SwipeExpressionRow(entry: Expression, onOpen: () -> Unit, onDeleted
                         change.consume()
                         offset = (offset+delta).coerceIn(0f,width.toFloat())
                     })
-            }.clickable(enabled = !deleting,onClick = onOpen).padding(vertical = 20.dp)) {
+            }
+    ) {
+        if(offset > 0) Row(Modifier.matchParentSize().background(colors.negative.copy(alpha = 0.12f)).padding(start = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Outlined.DeleteOutline,null,tint = colors.negative)
+            Text(if(offset > width*0.55f) "松开删除" else "右滑删除",color = colors.negative,fontSize = 14.sp)
+        }
+        Column(Modifier.fillMaxWidth().offset { IntOffset(offset.roundToInt(),0) }.background(colors.paper)
+            .semantics { customActions = listOf(CustomAccessibilityAction("删除这条表达") { erase(); true }) }
+.clickable(enabled = !deleting,onClick = onOpen).padding(vertical = 20.dp)) {
             Text(entry.better,fontSize = 22.sp,lineHeight = 31.sp,color = colors.ink)
             if(entry.translation.isNotBlank()) {
                 Spacer(Modifier.height(7.dp))
