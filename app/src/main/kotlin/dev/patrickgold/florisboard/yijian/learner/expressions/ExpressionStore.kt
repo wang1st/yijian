@@ -190,6 +190,21 @@ object ExpressionStore {
         }.onFailure { flogError { "yijian expressions: write failed: ${it.message}" } }
     }
 
+    internal suspend fun removeOccurrence(e: Expression) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val remaining = read().filterNot { ExpressionHistory.id(it) == ExpressionHistory.id(e) }
+            val arr = JSONArray()
+            remaining.forEach { row -> arr.put(JSONObject().put("original",row.original).put("better",row.better)
+                .put("translation",row.translation).put("why",row.why).put("usage",row.usage).put("ts",row.timestamp)) }
+            atomicRewriteFile(file,arr.toString())
+            if (ExpressionHistory.shared.all().none { key(it) == key(e) }) {
+                val history = readPractice()
+                history.remove(e.better.lowercase())
+                atomicRewriteFile(practiceFile,history.toString())
+            }
+        }
+    }
+
     suspend fun recordPractice(expression: Expression, recalled: Boolean, attemptId: String? = null) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val history = readPractice()

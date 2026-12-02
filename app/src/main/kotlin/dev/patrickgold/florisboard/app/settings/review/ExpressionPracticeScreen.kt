@@ -5,6 +5,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -45,7 +46,8 @@ fun ExpressionPracticeScreen(embedded: Boolean = false, expressionId: String? = 
             .put("seed",state?.seed ?: 0).put("placed",JSONArray(state?.placed.orEmpty()))
             .put("day",java.time.LocalDate.now().toString()).put("feedback",feedback).put("outcome",outcome).put("attempt",attempt))
     }
-    LaunchedEffect(sessionKey,round) {
+    LifecycleResumeEffect(sessionKey,round) {
+        val job = scope.launch {
         try {
             val all = ExpressionStore.all()
             val previous = preferences.read(sessionKey)
@@ -70,6 +72,8 @@ fun ExpressionPracticeScreen(embedded: Boolean = false, expressionId: String? = 
             }
             loaded = true
         } catch(e: Exception) { notice = "暂时无法读取练习，点此重试。" }
+        }
+        onPauseOrDispose { job.cancel() }
     }
     val current = queue.getOrNull(index)
     FlorisScreenNg(title = "练习", previewFieldVisible = false, compactAppBar = true,

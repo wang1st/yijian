@@ -69,6 +69,24 @@ data class PracticeEntry(
     }
 
     companion object {
+        private val recordMutex = Mutex()
+
+        internal suspend fun removeOccurrence(e: dev.patrickgold.florisboard.yijian.learner.expressions.Expression) =
+            withContext(Dispatchers.IO) {
+                recordMutex.withLock {
+                    val file = File(dev.patrickgold.florisboard.FlorisApplication.getHack().filesDir,"yijian_practice.jsonl")
+                    if(file.exists()) {
+                        val remaining = file.readLines().filterNot { line ->
+                            runCatching {
+                                val row = PracticeEntry.fromJson(JSONObject(line))
+                                row.timestamp == e.timestamp && row.original == e.original && row.corrected == e.better
+                            }.getOrDefault(false)
+                        }
+                        atomicRewriteFile(file,remaining.joinToString("", transform = { it + "\n" }))
+                    }
+                }
+            }
+
         fun fromJson(o: JSONObject): PracticeEntry {
             val arr = o.optJSONArray("corrections")
             val items = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
@@ -100,6 +118,24 @@ data class PracticeEntry(
  */
 class EnglishTeacher {
     companion object {
+        private val recordMutex = Mutex()
+
+        internal suspend fun removeOccurrence(e: dev.patrickgold.florisboard.yijian.learner.expressions.Expression) =
+            withContext(Dispatchers.IO) {
+                recordMutex.withLock {
+                    val file = File(dev.patrickgold.florisboard.FlorisApplication.getHack().filesDir,"yijian_practice.jsonl")
+                    if(file.exists()) {
+                        val remaining = file.readLines().filterNot { line ->
+                            runCatching {
+                                val row = PracticeEntry.fromJson(JSONObject(line))
+                                row.timestamp == e.timestamp && row.original == e.original && row.corrected == e.better
+                            }.getOrDefault(false)
+                        }
+                        atomicRewriteFile(file,remaining.joinToString("", transform = { it + "\n" }))
+                    }
+                }
+            }
+
         /**
          * Reads the practice log without instantiating the teacher (the report tab only needs
          * the data, not the recording/email machinery).
@@ -145,8 +181,6 @@ class EnglishTeacher {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Guards the practice file and the word counter against concurrent updates. */
-    private val recordMutex = Mutex()
-
     /** How many words have been collected since the last report. */
     val pendingWordCount = MutableStateFlow(0)
 
@@ -183,6 +217,10 @@ class EnglishTeacher {
         // stale counter and silently drop words.
         scope.launch {
           recordMutex.withLock {
+            val historyEntry = dev.patrickgold.florisboard.yijian.learner.expressions.Expression(
+                entry.original,entry.corrected,entry.translation,entry.note,"",entry.timestamp)
+            val history = dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.shared
+            if(history.isDeleted(dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.id(historyEntry))) return@withLock
             runCatching {
                 storeFile.appendText(entry.toJson().toString() + "\n")
             }.onFailure { flogError { "yijian teacher: failed to record: ${it.message}" } }

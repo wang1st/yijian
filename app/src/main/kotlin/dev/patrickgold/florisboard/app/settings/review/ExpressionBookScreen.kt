@@ -66,7 +66,7 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
 
     FlorisScreenNg(title = "表达簿", previewFieldVisible = false, compactAppBar = true,
         navigationIconVisible = !embedded, mainNavigationVisible = embedded, background = colors.paper,
-        actions = { IconButton(onClick = { nav.navigate(Routes.Settings.Home) }) { Icon(Icons.Outlined.Settings,"设置") } }
+        actions = {}
     ) { padding ->
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
@@ -103,19 +103,10 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
                 }
                 rows.forEach { entry ->
                     item(key = ExpressionHistory.id(entry)) {
-                        Column(Modifier.fillMaxWidth().clickable { detail = ExpressionHistory.id(entry) }
-                            .padding(vertical = 20.dp)) {
-                            Text(entry.better, fontSize = 22.sp, lineHeight = 31.sp, color = colors.ink)
-                            if (entry.translation.isNotBlank()) {
-                                Spacer(Modifier.height(7.dp))
-                                Text(entry.translation, fontSize = 15.sp, lineHeight = 23.sp, color = colors.inkMuted)
-                            }
-                            if (entry.timestamp > 0) {
-                                Spacer(Modifier.height(10.dp))
-                                Text(Instant.ofEpochMilli(entry.timestamp).atZone(ZoneId.systemDefault())
-                                    .format(DateTimeFormatter.ofPattern("HH:mm")), fontSize = 12.sp, color = colors.inkMuted)
-                            }
-                        }
+                        SwipeExpressionRow(entry, onOpen = { detail = ExpressionHistory.id(entry) },
+                            onDeleted = {
+                                entries = entries.filterNot { row -> ExpressionHistory.id(row) == ExpressionHistory.id(entry) }
+                            })
                         HorizontalDivider(color = colors.rule, thickness = 0.5.dp)
                     }
                 }

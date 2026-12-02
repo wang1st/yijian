@@ -32,7 +32,7 @@ class ExpressionHistoryTest {
             screen.onActivity { activity -> activity.setContent {
                 CompositionLocalProvider(LocalNavController provides rememberNavController(),
                     LocalPreviewFieldController provides PreviewFieldController()) {
-                    ExpressionBookScreen(embedded = false)
+                    ExpressionBookScreen(embedded = true)
                 }
             } }
             fun showsEnglish(node: android.view.accessibility.AccessibilityNodeInfo?): Boolean {
@@ -55,6 +55,50 @@ class ExpressionHistoryTest {
             }
 
         }
+    }
+
+    @Test fun deletedOccurrenceCannotReturnAfterReopenOrReimport() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "history-delete-test.db"
+        context.deleteDatabase(name)
+        val e = Expression("old input","Please keep one copy.","请留一份。","","",1700000000000)
+        ExpressionHistory(context,name).use { db ->
+            db.append(e)
+            db.append(e.copy(timestamp = e.timestamp+86400000))
+            db.delete(ExpressionHistory.id(e))
+        }
+        ExpressionHistory(context,name).use { db ->
+            db.append(e)
+            assertEquals(1,db.all().size)
+            assertEquals(e.timestamp+86400000,db.all().single().timestamp)
+            assertTrue(db.isDeleted(ExpressionHistory.id(e)))
+        }
+        context.deleteDatabase(name)
+    }
+
+    @Test fun erasingOccurrencePurgesLegacyAndReportCopies() = kotlinx.coroutines.runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val e = Expression("delete regression original","Please remove this test record.","删除测试。","","",1700000040000)
+        val store = dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionStore
+        val teacher = dev.patrickgold.florisboard.yijian.learner.report.EnglishTeacher
+        store.write(store.read()+e)
+        val log = java.io.File(context.filesDir,"yijian_practice.jsonl")
+        val row = dev.patrickgold.florisboard.yijian.learner.report.PracticeEntry(
+            e.timestamp,e.original,e.better,e.translation,emptyList(),"")
+        log.appendText(row.toJson().toString()+"\n")
+        val archive = dev.patrickgold.florisboard.yijian.learner.practice.PersonalPractice.shared.writableDatabase
+        val data = org.json.JSONObject().put("original",e.original).put("better",e.better).put("at","2023-11-15 06:14")
+        // Use the local zone to preserve the same timestamp on the emulator.
+        data.put("at",java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",java.util.Locale.ROOT).format(java.util.Date(e.timestamp)))
+        archive.execSQL("INSERT OR REPLACE INTO source VALUES(?,?)",arrayOf("delete-regression",data.toString()))
+        val db = ExpressionHistory.shared
+        db.sync()
+        db.erase(e)
+        assertFalse(store.read().any { ExpressionHistory.id(it) == ExpressionHistory.id(e) })
+        assertFalse(teacher.readEntriesStatic().any { it.original == e.original })
+        assertEquals(0L,android.database.DatabaseUtils.queryNumEntries(archive,"source","id=?",arrayOf("delete-regression")))
+        db.sync()
+        assertNull(db.find(ExpressionHistory.id(e)))
     }
 
     @Test fun repeatedImportsKeepSeparateOccurrencesAndUnknownDates() {
