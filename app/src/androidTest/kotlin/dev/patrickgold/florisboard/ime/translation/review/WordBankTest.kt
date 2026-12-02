@@ -13,6 +13,9 @@ import dev.patrickgold.florisboard.app.settings.review.TileState
 import dev.patrickgold.florisboard.app.settings.review.WordBankAnswer
 import dev.patrickgold.florisboard.app.settings.review.rememberTileState
 import org.junit.Assert.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -133,8 +136,10 @@ class WordBankTest {
         var opened = false
         ActivityScenario.launch(ComponentActivity::class.java).use { screen ->
             screen.onActivity { activity -> activity.setContent {
-                if(removed) androidx.compose.material3.Text("Deleted")
-                else SwipeExpressionRow(entry,onOpen = { opened = true },onDeleted = { removed = true })
+                Column(Modifier.fillMaxSize().padding(top = 80.dp)) {
+                    if(removed) androidx.compose.material3.Text("Deleted")
+                    else SwipeExpressionRow(entry,onOpen = { opened = true },onDeleted = { removed = true })
+                }
             } }
             waitUntil("swipe row") {
                 automation.rootInActiveWindow?.let { root ->
