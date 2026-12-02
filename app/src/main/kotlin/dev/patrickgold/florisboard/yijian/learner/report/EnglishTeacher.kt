@@ -69,24 +69,6 @@ data class PracticeEntry(
     }
 
     companion object {
-        private val recordMutex = Mutex()
-
-        internal suspend fun removeOccurrence(e: dev.patrickgold.florisboard.yijian.learner.expressions.Expression) =
-            withContext(Dispatchers.IO) {
-                recordMutex.withLock {
-                    val file = File(dev.patrickgold.florisboard.FlorisApplication.getHack().filesDir,"yijian_practice.jsonl")
-                    if(file.exists()) {
-                        val remaining = file.readLines().filterNot { line ->
-                            runCatching {
-                                val row = PracticeEntry.fromJson(JSONObject(line))
-                                row.timestamp == e.timestamp && row.original == e.original && row.corrected == e.better
-                            }.getOrDefault(false)
-                        }
-                        atomicRewriteFile(file,remaining.joinToString("", transform = { it + "\n" }))
-                    }
-                }
-            }
-
         fun fromJson(o: JSONObject): PracticeEntry {
             val arr = o.optJSONArray("corrections")
             val items = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
