@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import dev.patrickgold.florisboard.app.design.YijianTheme
 import dev.patrickgold.florisboard.yijian.learner.expressions.Expression
 import dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -41,8 +42,9 @@ internal fun SwipeExpressionRow(entry: Expression, onOpen: () -> Unit, onDeleted
     var width by remember { mutableIntStateOf(1) }
     var deleting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
+    var settling by remember { mutableStateOf<Job?>(null) }
 
-    fun reset() { scope.launch { animate(offset,0f) { value,_ -> offset = value } } }
+    fun reset() { settling?.cancel(); settling = scope.launch { animate(offset,0f) { value,_ -> offset = value } } }
     fun erase() {
         if(deleting) return
         deleting = true
@@ -65,6 +67,7 @@ internal fun SwipeExpressionRow(entry: Expression, onOpen: () -> Unit, onDeleted
             .semantics { customActions = listOf(CustomAccessibilityAction("删除这条表达") { erase(); true }) }
             .pointerInput(entry,deleting) {
                 if(!deleting) detectHorizontalDragGestures(
+                    onDragStart = { settling?.cancel(); error = false },
                     onDragCancel = { reset() },
                     onDragEnd = { if(offset >= width*0.55f) erase() else reset() },
                     onHorizontalDrag = { change, delta ->
