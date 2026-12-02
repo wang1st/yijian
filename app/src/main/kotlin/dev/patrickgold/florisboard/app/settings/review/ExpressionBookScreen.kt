@@ -19,6 +19,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collect
 import dev.patrickgold.florisboard.app.LocalNavController
 import dev.patrickgold.florisboard.app.Routes
 import dev.patrickgold.florisboard.app.components.FlorisScreenNg
@@ -38,9 +43,10 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    var entries by remember { mutableStateOf<List<Expression>>(emptyList()) }
-    var loaded by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf(false) }
+    val pages: ExpressionPages = viewModel()
+    val entries = pages.entries
+    var syncing by remember { mutableStateOf(false) }
+    var syncError by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var date by rememberSaveable { mutableStateOf("") }
     var calendar by rememberSaveable { mutableStateOf(false) }
@@ -48,21 +54,36 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
     var expanded by rememberSaveable(detail) { mutableStateOf(false) }
     var copied by remember(detail) { mutableStateOf(false) }
 
-    suspend fun load() {
-        try {
-            entries = withContext(Dispatchers.IO) { ExpressionStore.all() }
-            loaded = true
-            error = false
-        } catch (e: Exception) { error = true }
-    }
     LifecycleResumeEffect(Unit) {
-        val job = scope.launch { load() }
+        val job = scope.launch {
+            pages.first(query,date,force = pages.loaded && pages.revision != ExpressionHistory.shared.revision)
+            syncing = true
+            try {
+                val changed = ExpressionHistory.shared.sync()
+                if(changed || pages.revision != ExpressionHistory.shared.revision) {
+                    pages.first(query,date,force = true)
+                }
+                syncError = false
+            } catch(e: CancellationException) { throw e }
+            catch(e: Exception) { syncError = true }
+            finally { syncing = false }
+        }
         onPauseOrDispose { job.cancel() }
     }
-    val filtered = remember(entries, query, date) {
-        entries.filter { ExpressionHistory.matches(it,query) && (date.isEmpty() || ExpressionHistory.day(it) == date) }
+    LaunchedEffect(query,date) {
+        if(query.isNotEmpty()) delay(200)
+        val resetPosition = !pages.loaded || !pages.matchesFilter(query,date)
+        pages.first(query,date)
+        if(resetPosition) listState.scrollToItem(0)
     }
-    val groups = remember(filtered) { filtered.groupBy(ExpressionHistory::day) }
+    LaunchedEffect(listState,pages) {
+        snapshotFlow {
+            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val total = listState.layoutInfo.totalItemsCount
+            last >= total-6 && pages.hasMore && !pages.loading && !pages.error
+        }.distinctUntilChanged().collect { nearEnd -> if(nearEnd) pages.more() }
+    }
+    val groups = remember(entries) { entries.groupBy(ExpressionHistory::day) }
 
     FlorisScreenNg(title = "我的表达", previewFieldVisible = false, compactAppBar = true,
         navigationIconVisible = !embedded, mainNavigationVisible = embedded, background = colors.paper,
@@ -86,13 +107,28 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
                 }
                 Spacer(Modifier.height(20.dp))
             }
-            if (error) item { TextButton(onClick = { scope.launch { load() } }) { Text("读取失败，点此重试") } }
-            if (!loaded && !error) item { CircularProgressIndicator(color = colors.inkMuted) }
-            if (loaded && filtered.isEmpty()) item {
-                Text(if (entries.isEmpty()) "把想说的话，慢慢收进来。" else "没有找到这句表达",
+            if(pages.error) item {
+                TextButton(onClick = { scope.launch { pages.retry() } }) { Text("读取失败，点此重试") }
+            }
+            if(syncError) item {
+                TextButton(onClick = { scope.launch {
+                    try {
+                        ExpressionHistory.shared.sync()
+                        pages.first(query,date,force = true)
+                        syncError = false
+                    } catch(e: CancellationException) { throw e }
+                    catch(e: Exception) { syncError = true }
+                } }) { Text("部分旧记录尚未同步，点此重试") }
+            }
+            if(!pages.loaded && !pages.error) item { CircularProgressIndicator(color = colors.inkMuted) }
+            if(syncing && entries.isEmpty()) item {
+                Text("正在整理旧记录…",color = colors.inkMuted,fontSize = 14.sp)
+            }
+            if (pages.loaded && entries.isEmpty() && !pages.loading && !syncing) item {
+                Text(if (!pages.hasAny) "把想说的话，慢慢收进来。" else "没有找到这句表达",
                     fontSize = 23.sp, lineHeight = 32.sp, color = colors.ink)
                 Spacer(Modifier.height(10.dp))
-                Text(if (entries.isEmpty()) "用输入法主动翻译后，自然英文会按时间留在这里。"
+                Text(if (!pages.hasAny) "用输入法主动翻译后，自然英文会按时间留在这里。"
                     else "试试原来的写法、中文片段，或扩大日期范围。", color = colors.inkMuted)
                 if (query.isNotEmpty() || date.isNotEmpty()) TextButton(onClick = { query = ""; date = "" }) { Text("清除筛选") }
             }
@@ -105,10 +141,15 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
                     item(key = ExpressionHistory.id(entry)) {
                         SwipeExpressionRow(entry, onOpen = { detail = ExpressionHistory.id(entry) },
                             onDeleted = {
-                                entries = entries.filterNot { row -> ExpressionHistory.id(row) == ExpressionHistory.id(entry) }
+                                pages.removed(entry)
                             })
                         HorizontalDivider(color = colors.rule, thickness = 0.5.dp)
                     }
+                }
+            }
+            if(pages.loading && pages.loaded) item {
+                Box(Modifier.fillMaxWidth().padding(16.dp),contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(22.dp),color = colors.inkMuted,strokeWidth = 2.dp)
                 }
             }
             item { Spacer(Modifier.height(24.dp)) }
@@ -137,8 +178,7 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
             if (expanded) Text(selected.original, fontSize = 16.sp, lineHeight = 25.sp, color = colors.inkMuted)
         }
     }
-    if (calendar) BookCalendar(entries.map(ExpressionHistory::day).filter { it.isNotEmpty() }.toSet(),
-        date, onDismiss = { calendar = false }, onSelect = { date = it; calendar = false })
+    if (calendar) BookCalendar(date, onDismiss = { calendar = false }, onSelect = { date = it; calendar = false })
 }
 
 private fun dayLabel(day: String): String = when(day) {
@@ -149,11 +189,21 @@ private fun dayLabel(day: String): String = when(day) {
 }
 
 @Composable
-private fun BookCalendar(days: Set<String>, selected: String, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
+private fun BookCalendar(selected: String, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
     val colors = YijianTheme.colors
     var monthText by rememberSaveable { mutableStateOf((selected.takeIf { it.isNotEmpty() }
         ?.let { YearMonth.from(LocalDate.parse(it)) } ?: YearMonth.now()).toString()) }
     val month = YearMonth.parse(monthText)
+    var days by remember(month) { mutableStateOf<Set<String>>(emptySet()) }
+    var failed by remember(month) { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(month,retry) {
+        try {
+            days = withContext(Dispatchers.IO) { ExpressionHistory.shared.daysInMonth(month) }
+            failed = false
+        } catch(e: CancellationException) { throw e }
+        catch(e: Exception) { failed = true }
+    }
     AlertDialog(onDismissRequest = onDismiss, containerColor = colors.paper, confirmButton = {
         TextButton(onClick = onDismiss) { Text("关闭") }
     }, text = {
@@ -164,6 +214,7 @@ private fun BookCalendar(days: Set<String>, selected: String, onDismiss: () -> U
                 Text("${month.year} 年 ${month.monthValue} 月", color = colors.ink)
                 IconButton(onClick = { monthText = month.plusMonths(1).toString() }) { Icon(Icons.Outlined.ChevronRight,"下个月") }
             }
+            if(failed) TextButton(onClick = { retry++ }) { Text("读取日期失败，点此重试") }
             Row { listOf("一","二","三","四","五","六","日").forEach { Text(it,Modifier.weight(1f), color = colors.inkMuted) } }
             val offset = month.atDay(1).dayOfWeek.value - 1
             repeat((offset + month.lengthOfMonth() + 6) / 7) { week ->

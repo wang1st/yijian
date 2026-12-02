@@ -45,6 +45,8 @@ class ExpressionHistoryTest {
                 assertTrue("Expression book did not render",SystemClock.uptimeMillis()<deadline)
                 SystemClock.sleep(100)
             }
+            instrumentation.uiAutomation.waitForIdle(200,3000)
+            SystemClock.sleep(300)
             val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
             val bytes = java.io.ByteArrayOutputStream().apply {
                 bitmap.compress(Bitmap.CompressFormat.PNG,100,this)
@@ -99,6 +101,75 @@ class ExpressionHistoryTest {
         assertEquals(0L,android.database.DatabaseUtils.queryNumEntries(archive,"source","id=?",arrayOf("delete-regression")))
         db.sync()
         assertNull(db.find(ExpressionHistory.id(e)))
+    }
+
+    @Test fun cursorPagesStayBoundedAndStableWhenRowsChange() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        ExpressionHistory(context,null).use { db ->
+            val rows = (0 until 111).map {
+                Expression("input $it","Natural expression $it","意思 $it","","",1700000000000L-it/3*60000)
+            }
+            rows.forEach(db::append)
+            val first = db.page(size = 40)
+            assertEquals(40,first.entries.size)
+            assertTrue(first.hasMore)
+            val notYetRead = db.page(after = first.next,size = 1).entries.single()
+            db.delete(ExpressionHistory.id(notYetRead))
+            val newer = rows.first().copy(original = "brand new", timestamp = 1800000000000)
+            db.append(newer)
+            val seen = first.entries.toMutableList()
+            var after = first.next
+            while(true) {
+                val page = db.page(after = after,size = 40)
+                assertTrue(page.entries.size <= 40)
+                seen.addAll(page.entries)
+                if(!page.hasMore) break
+                after = page.next
+            }
+            assertEquals(110,seen.size)
+            assertEquals(110,seen.map(ExpressionHistory::id).distinct().size)
+            assertFalse(seen.contains(notYetRead))
+            assertFalse(seen.contains(newer))
+            assertEquals(newer,db.page(size = 1).entries.single())
+        }
+    }
+
+    @Test fun searchesAndCalendarIncludeRowsOutsideTheFirstPage() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        ExpressionHistory(context,null).use { db ->
+            repeat(90) { db.append(Expression("input $it","Sentence $it","普通记录","","",1800000000000L+it)) }
+            val target = Expression("save copy","Could you set a copy aside?","帮我留一份","","",1700000000000)
+            db.append(target)
+            assertEquals(target,db.page(query = "SET ASIDE").entries.single())
+            assertEquals(target,db.page(query = "留一份").entries.single())
+            assertEquals(target,db.page(query = "save copy").entries.single())
+            val date = ExpressionHistory.day(target)
+            assertEquals(target,db.page(date = date).entries.single())
+            assertTrue(db.daysInMonth(java.time.YearMonth.from(java.time.LocalDate.parse(date))).contains(date))
+            db.append(target.copy(timestamp = 0))
+            assertFalse(db.daysInMonth(java.time.YearMonth.of(1970,1)).contains("1970-01-01"))
+        }
+    }
+
+    @Test fun upgradesExistingHistoryAndKeepsDeletedIds() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "history-upgrade-v2.db"
+        context.deleteDatabase(name)
+        val file = context.getDatabasePath(name)
+        file.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(file,null).use { old ->
+            old.execSQL("CREATE TABLE history(id TEXT PRIMARY KEY,ts INTEGER,original TEXT,better TEXT,meaning TEXT,why TEXT,usage TEXT)")
+            old.execSQL("CREATE TABLE deleted(id TEXT PRIMARY KEY)")
+            old.execSQL("INSERT INTO history VALUES('legacy',1700000000000,'save copy','Set a copy aside.','留一份','','')")
+            old.execSQL("INSERT INTO deleted VALUES('already-deleted')")
+            old.version = 2
+        }
+        ExpressionHistory(context,name).use { db ->
+            assertEquals("Set a copy aside.",db.page(query = "ASIDE").entries.single().better)
+            assertEquals(1,db.page(query = "留一份").entries.size)
+            assertTrue(db.isDeleted("already-deleted"))
+        }
+        context.deleteDatabase(name)
     }
 
     @Test fun repeatedImportsKeepSeparateOccurrencesAndUnknownDates() {

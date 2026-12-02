@@ -17,6 +17,8 @@ import dev.patrickgold.florisboard.app.design.YijianTheme
 import dev.patrickgold.florisboard.yijian.learner.expressions.*
 import dev.patrickgold.florisboard.yijian.learner.practice.ReviewAi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -49,14 +51,15 @@ fun ExpressionPracticeScreen(embedded: Boolean = false, expressionId: String? = 
     LifecycleResumeEffect(sessionKey,round) {
         val job = scope.launch {
         try {
-            val all = ExpressionStore.all()
+            ExpressionHistory.shared.sync()
             val previous = preferences.read(sessionKey)
             val completed = previous != null && previous.optInt("index") >= (previous.optJSONArray("ids")?.length() ?: 0)
             val saved = if(completed && (expressionId != null || previous?.optString("day") != java.time.LocalDate.now().toString())) null else previous
             val oldIds = saved?.getJSONArray("ids")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
-            queue = if (oldIds.isNotEmpty() && oldIds.all { id -> all.any { ExpressionHistory.id(it) == id } }) {
-                oldIds.map { id -> all.first { ExpressionHistory.id(it) == id } }
-            } else if(expressionId != null) all.filter { ExpressionHistory.id(it) == expressionId }
+            val restored = withContext(Dispatchers.IO) { oldIds.mapNotNull(ExpressionHistory.shared::find) }
+            queue = if (oldIds.isNotEmpty() && restored.size == oldIds.size) {
+                restored
+            } else if(expressionId != null) withContext(Dispatchers.IO) { listOfNotNull(ExpressionHistory.shared.find(expressionId)) }
             else ExpressionStore.reviewQueue(50).filter { it.better.isRebuildable() &&
                 it.translation.isNotBlank() && it.better.split(Regex("""\s+""")).size <= 18 }.take(3)
             ids = queue.map(ExpressionHistory::id)

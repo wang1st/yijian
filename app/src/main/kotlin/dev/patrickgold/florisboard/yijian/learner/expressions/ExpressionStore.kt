@@ -160,14 +160,22 @@ object ExpressionStore {
         ExpressionHistory.shared.sync()
         mutex.withLock {
             val practised = readPractice()
-            ExpressionHistory.shared.all().distinctBy { key(it) }
-                .filter { (practised.optJSONObject(it.better.lowercase())?.optLong("due") ?: 0L) <= System.currentTimeMillis() }
-                .sortedWith(
-                    // Least-practised first, then newest: the goal is coverage, not mastery.
-                    compareBy<Expression> { practised.optJSONObject(it.better.lowercase())?.optInt("count") ?: practised.optInt(it.better.lowercase()) }
-                        .thenByDescending { it.timestamp }
-                )
-                .take(limit)
+            val selected = mutableListOf<Expression>()
+            val seen = mutableSetOf<String>()
+            var cursor: ExpressionHistory.Cursor? = null
+            do {
+                val page = ExpressionHistory.shared.page(after = cursor,size = 80)
+                for(expression in page.entries) {
+                    val due = practised.optJSONObject(expression.better.lowercase())?.optLong("due") ?: 0L
+                    if(due <= System.currentTimeMillis() && seen.add(key(expression))) selected.add(expression)
+                }
+                selected.sortWith(compareBy<Expression> {
+                    practised.optJSONObject(it.better.lowercase())?.optInt("count") ?: practised.optInt(it.better.lowercase())
+                }.thenByDescending { it.timestamp })
+                while(selected.size > limit) selected.removeAt(selected.lastIndex)
+                cursor = page.next
+            } while(page.hasMore)
+            selected.toList()
         }
     }
 
