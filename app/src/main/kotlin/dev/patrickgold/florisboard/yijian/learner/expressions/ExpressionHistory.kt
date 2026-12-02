@@ -152,7 +152,7 @@ internal class ExpressionHistory(context: Context, name: String? = "expression_h
         if(date.isNotEmpty()) {
             val day = LocalDate.parse(date)
             val zone = ZoneId.systemDefault()
-            clauses.add("ts>=? AND ts<?")
+            clauses.add("ts>0 AND ts>=? AND ts<?")
             args.add(day.atStartOfDay(zone).toInstant().toEpochMilli().toString())
             args.add(day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli().toString())
         }

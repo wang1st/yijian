@@ -172,6 +172,7 @@ class ExpressionHistoryTest {
             assertTrue(db.daysInMonth(java.time.YearMonth.from(java.time.LocalDate.parse(date))).contains(date))
             db.append(target.copy(timestamp = 0))
             assertFalse(db.daysInMonth(java.time.YearMonth.of(1970,1)).contains("1970-01-01"))
+            assertTrue(db.page(date = "1970-01-01").entries.isEmpty())
         }
     }
 
