@@ -341,6 +341,25 @@ object MistakeStore {
             }
         }
 
+    internal suspend fun removeOccurrence(timestamp: Long, sentence: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val instances = readInstances()
+            val removed = instances.filter { it.timestamp == timestamp && it.sourceSentence == sentence }
+            if(removed.isEmpty()) return@withLock
+            val remaining = instances.filterNot { it in removed }
+            val points = readPoints()
+            removed.groupBy { it.pointId }.forEach { (id, examples) ->
+                val point = points[id] ?: return@forEach
+                val count = (point.occurrences-examples.size).coerceAtLeast(0)
+                if(count == 0) points.remove(id)
+                else points[id] = point.copy(occurrences = count,
+                    importedKeys = point.importedKeys - examples.map { evidenceKey(it.timestamp,it.sourceSentence,it.wrong,it.right) }.toSet())
+            }
+            writeInstances(remaining)
+            writePoints(points)
+        }
+    }
+
     /** All points, for the progress screen. */
     suspend fun allPoints(): List<MistakePoint> = withContext(Dispatchers.IO) {
         mutex.withLock { readPoints().values.sortedByDescending { it.lastFailedAt } }

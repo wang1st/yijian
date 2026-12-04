@@ -72,7 +72,7 @@ internal fun rememberTileState(id: String, target: String): TileState = key(id, 
 
 @Composable
 internal fun WordBankAnswer(
-    state: TileState, editable: Boolean, onPlaced: () -> Unit = {}, showHint: Boolean = false,
+    state: TileState, editable: Boolean, onPlaced: () -> Unit = {}, showHint: Boolean = false, onChanged: () -> Unit = {},
 ) {
     val colors = YijianTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -83,7 +83,7 @@ internal fun WordBankAnswer(
         ) {
             if (state.placed.isEmpty()) Text("你的回答", style = YijianTheme.type.small, color = colors.inkMuted)
             for (index in state.placed) key(index) {
-                PlacedWordTile(state.tiles[index], if (editable) { { state.remove(index) } } else null)
+                PlacedWordTile(state.tiles[index], if (editable) { { state.remove(index); onChanged() } } else null)
             }
         }
         if (editable) {
@@ -98,10 +98,10 @@ internal fun WordBankAnswer(
                             .clearAndSetSemantics { }.padding(horizontal = 12.dp)) {
                             Text(word, color = Color.Transparent, fontSize = 19.sp, lineHeight = 25.sp)
                         }
-                    } else WordTile(word) { state.place(index); onPlaced() }
+                    } else WordTile(word) { state.place(index); onPlaced(); onChanged() }
                 }
             }
-            if (showHint) TextButton(onClick = { state.hint(); onPlaced() }) { Text("提示下一个词") }
+            if (showHint) TextButton(onClick = { state.hint(); onPlaced(); onChanged() }) { Text("提示下一个词") }
         }
     }
 }

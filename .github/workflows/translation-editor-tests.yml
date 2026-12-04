@@ -41,4 +41,21 @@ jobs:
           api-level: 35
           arch: x86_64
           target: default
-          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.patrickgold.florisboard.ime.translation.TranslationRangeTest,dev.patrickgold.florisboard.ime.keyboard3.DocumentTypingTest,dev.patrickgold.florisboard.ime.translation.review.PersonalPracticeTest,dev.patrickgold.florisboard.ime.translation.review.WordBankTest
+          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.patrickgold.florisboard.ime.translation.TranslationRangeTest,dev.patrickgold.florisboard.ime.keyboard3.DocumentTypingTest,dev.patrickgold.florisboard.ime.translation.review.PersonalPracticeTest,dev.patrickgold.florisboard.ime.translation.review.WordBankTest,dev.patrickgold.florisboard.ime.translation.review.ExpressionHistoryTest && adb logcat -d -s BookVisual:I > /tmp/expression-book-log.txt
+      - name: Decode the captured Android layout
+        run: |
+          python - <<'PYTHON'
+          import re, base64
+          from pathlib import Path
+          chunks = re.findall(r'BOOK_SCREENSHOT_(\d+)=(\S+)', Path('/tmp/expression-book-log.txt').read_text())
+          assert chunks, "Android screenshot was not captured"
+          data = base64.b64decode(''.join(value for _, value in sorted(chunks, key=lambda row: int(row[0]))))
+          assert data.startswith(b'\x89PNG')
+          Path('/tmp/expression-book.png').write_bytes(data)
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: expression-book-visual
+          path: /tmp/expression-book.png
+          if-no-files-found: ignore

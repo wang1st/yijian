@@ -18,8 +18,10 @@ internal data class PracticeSnapshot(val sources: Int, val passed: Int, val grad
 internal data class Verdict(val outcome: String, val message: String)
 private const val DAY = 86_400_000L
 
-internal class PersonalPractice(context: Context, name: String? = "personal_practice.db") :
+internal class PersonalPractice(private val context: Context, name: String? = "personal_practice.db") :
     SQLiteOpenHelper(context, name, null, 1) {
+    private val persistentArchive = name != null
+
     companion object {
         val shared by lazy { PersonalPractice(FlorisApplication.getHack()) }
         fun words(text: String) = text.lowercase(java.util.Locale.ROOT)
@@ -87,6 +89,7 @@ internal class PersonalPractice(context: Context, name: String? = "personal_prac
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+        if(persistentArchive) dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.archiveChanged(context)
     }
 
     // Rank due skills by recent difficulty, frequency in the seed, and observed reuse.

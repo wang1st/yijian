@@ -712,7 +712,17 @@ class TranslationManager(
         // Excluding the second case would throw away the most useful material there is: the
         // learner already communicates correctly, and the lesson is the upgrade. A sentence
         // with neither is a sentence they already knew how to say, so it is not recorded.
-        if (result.corrections.isNotEmpty() || result.note.isNotBlank()) {
+        val recordedAt = System.currentTimeMillis()
+        val recordingState = imeController.snapshotState()
+        if (!recordingState.flags.isIncognitoMode && preeditActive(recordingState)) {
+            val record = dev.patrickgold.florisboard.yijian.learner.expressions.Expression(
+                english, result.corrected, candidates.first(), result.note, "", recordedAt)
+            scope.launch(Dispatchers.IO) {
+                runCatching { dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.shared.append(record) }
+            }
+        }
+        if (!recordingState.flags.isIncognitoMode && preeditActive(recordingState) &&
+            (result.corrections.isNotEmpty() || result.note.isNotBlank())) {
             runCatching {
                 teacher.record(
                     original = english,
@@ -720,6 +730,7 @@ class TranslationManager(
                     translation = candidates.first(),
                     corrections = result.corrections,
                     note = result.note,
+                    timestamp = recordedAt,
                 )
             }
         }

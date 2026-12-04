@@ -1,5 +1,6 @@
 package dev.patrickgold.florisboard.ime.translation.review
 
+import dev.patrickgold.florisboard.yijian.learner.practice.*
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
@@ -28,11 +29,19 @@ class PersonalPracticeTest {
             db.importPack(pack())
             db.record("first",task,"duplicate",Verdict("pass","ok"),0)
             assertEquals(0, db.snapshot(day-1).graded)
-            assertNull(db.snapshot(day-1).task)
+            // The current app offers an optional fallback even before a skill is due.
+            // Verify the stored due date so fallback availability cannot mask scheduling regressions.
+            db.readableDatabase.rawQuery("SELECT due FROM schedule WHERE skill=?",arrayOf(task.skill)).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(day,it.getLong(0))
+            }
             val next = db.snapshot(day).task!!
             assertNotEquals(task.id,next.id)
             db.record("second",next,"When does lunch start?",Verdict("pass","ok"),day)
-            assertNull(db.snapshot(4*day-1).task)
+            db.readableDatabase.rawQuery("SELECT due FROM schedule WHERE skill=?",arrayOf(next.skill)).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(4*day,it.getLong(0))
+            }
             assertNotNull(db.snapshot(4*day).task)
             assertEquals(1,db.snapshot(4*day).passed)
             assertEquals(1,db.snapshot(4*day).graded)

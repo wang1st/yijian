@@ -100,6 +100,24 @@ data class PracticeEntry(
  */
 class EnglishTeacher {
     companion object {
+        private val recordMutex = Mutex()
+
+        internal suspend fun removeOccurrence(e: dev.patrickgold.florisboard.yijian.learner.expressions.Expression) =
+            withContext(Dispatchers.IO) {
+                recordMutex.withLock {
+                    val file = File(dev.patrickgold.florisboard.FlorisApplication.getHack().filesDir,"yijian_practice.jsonl")
+                    if(file.exists()) {
+                        val remaining = file.readLines().filterNot { line ->
+                            runCatching {
+                                val row = PracticeEntry.fromJson(JSONObject(line))
+                                row.timestamp == e.timestamp && row.original == e.original && row.corrected == e.better
+                            }.getOrDefault(false)
+                        }
+                        atomicRewriteFile(file,remaining.joinToString("", transform = { it + "\n" }))
+                    }
+                }
+            }
+
         /**
          * Reads the practice log without instantiating the teacher (the report tab only needs
          * the data, not the recording/email machinery).
@@ -118,6 +136,11 @@ class EnglishTeacher {
             if (!file.exists()) return@withContext 0
             val entries = file.readLines().mapNotNull { line ->
                 runCatching { PracticeEntry.fromJson(JSONObject(line)) }.getOrNull()
+            }
+            entries.forEach {
+                dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.shared.append(
+                    dev.patrickgold.florisboard.yijian.learner.expressions.Expression(
+                        it.original,it.corrected,it.translation,it.note,"",it.timestamp))
             }
             val keep = entries.filter { it.corrections.isNotEmpty() || it.note.isNotBlank() }
             val removed = entries.size - keep.size
@@ -140,8 +163,6 @@ class EnglishTeacher {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Guards the practice file and the word counter against concurrent updates. */
-    private val recordMutex = Mutex()
-
     /** How many words have been collected since the last report. */
     val pendingWordCount = MutableStateFlow(0)
 
@@ -163,10 +184,11 @@ class EnglishTeacher {
         translation: String,
         corrections: List<CorrectionItem>,
         note: String,
+        timestamp: Long = System.currentTimeMillis(),
     ) {
         if (original.isBlank()) return
         val entry = PracticeEntry(
-            timestamp = System.currentTimeMillis(),
+            timestamp = timestamp,
             original = original,
             corrected = corrected,
             translation = translation,
@@ -177,12 +199,19 @@ class EnglishTeacher {
         // stale counter and silently drop words.
         scope.launch {
           recordMutex.withLock {
+            val historyEntry = dev.patrickgold.florisboard.yijian.learner.expressions.Expression(
+                entry.original,entry.corrected,entry.translation,entry.note,"",entry.timestamp)
+            val history = dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.shared
+            if(history.isDeleted(dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.id(historyEntry))) return@withLock
             runCatching {
                 storeFile.appendText(entry.toJson().toString() + "\n")
             }.onFailure { flogError { "yijian teacher: failed to record: ${it.message}" } }
 
             // Always derive the total from what is actually on disk, so the counter can never
             // drift from the stored records.
+            dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.shared.append(
+                dev.patrickgold.florisboard.yijian.learner.expressions.Expression(
+                    entry.original,entry.corrected,entry.translation,entry.note,"",entry.timestamp))
             val total = readEntries().sumOf { it.wordCount }
             pendingWordCount.value = total
 
