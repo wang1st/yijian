@@ -98,6 +98,20 @@ class ImeController(
 ) {
     private val prefs by FlorisPreferenceStore
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+    /** Which keyboard layout is currently loaded. Toggled by the pinyin key. */
+    var t9Active = java.util.concurrent.atomic.AtomicBoolean(false)
+        private set
+
+    /** Switches between the QWERTY layout and the 9-key T9 layout. */
+    fun toggleT9Layout() {
+        val next = !t9Active.get()
+        t9Active.set(next)
+        val file = if (next) "keyboard/t9.xml" else "keyboard/qwertz.xml"
+        scope.launch {
+            loadFoundationKeyboard(this@ImeController, storageController.activeStorage.value, file)
+        }
+    }
     private val breakIterators = BreakIterators()
     private val expectedContentQueue = ExpectedContentQueue()
     private var emitInterceptor = AtomicReference<EmitInterceptor?>(null)
@@ -521,6 +535,7 @@ class ImeController(
                 // The touch model emits once on press (start recording) and once on release
                 // (stop + transcribe), which gives push-to-talk for free.
                 ImeActions.TogglePinyin -> {
+                    toggleT9Layout()
                     pinyin.toggle()
                     if (!pinyin.active.value) {
                         // leaving pinyin mode: keep whatever was typed as text

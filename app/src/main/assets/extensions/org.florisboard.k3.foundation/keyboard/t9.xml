@@ -1,0 +1,25 @@
+<keyboard3 xmlns="https://schemas.unicode.org/cldr/45/keyboard3" conformsTo="45" locale="en">
+    <keys>
+        <key id="t9-2" output="abc" display="2 ABC" />
+        <key id="t9-3" output="def" display="3 DEF" />
+        <key id="t9-4" output="ghi" display="4 GHI" />
+        <key id="t9-5" output="jkl" display="5 JKL" />
+        <key id="t9-6" output="mno" display="6 MNO" />
+        <key id="t9-7" output="pqrs" display="7 PQRS" />
+        <key id="t9-8" output="tuv" display="8 TUV" />
+        <key id="t9-9" output="wxyz" display="9 WXYZ" />
+        <key id="t9-space" output=" " stretch="true" />
+        <key id="t9-bksp" output="@k3:action/backspace" />
+        <key id="t9-back" output="@fl:action/toggle_pinyin" display="ABC" />
+    </keys>
+
+    <layers formId="touch" minDeviceWidth="1">
+        <import path="flex://org.florisboard.k3.foundation/layers-touch.xml" />
+        <layer id="base">
+            <row keys="t9-2 t9-3 t9-4" />
+            <row keys="t9-5 t9-6 t9-7" />
+            <row keys="t9-8 t9-9 t9-bksp" />
+            <row keys="t9-back t9-space" />
+        </layer>
+    </layers>
+</keyboard3>
