@@ -103,13 +103,15 @@ class ImeController(
     var t9Active = java.util.concurrent.atomic.AtomicBoolean(false)
         private set
 
+    private val storageRef = storageController
+
     /** Switches between the QWERTY layout and the 9-key T9 layout. */
     fun toggleT9Layout() {
         val next = !t9Active.get()
         t9Active.set(next)
         val file = if (next) "keyboard/t9.xml" else "keyboard/qwertz.xml"
         scope.launch {
-            loadFoundationKeyboard(this@ImeController, storageController.activeStorage.value, file)
+            loadFoundationKeyboard(this@ImeController, storageRef.activeStorage.value, file)
         }
     }
     private val breakIterators = BreakIterators()
