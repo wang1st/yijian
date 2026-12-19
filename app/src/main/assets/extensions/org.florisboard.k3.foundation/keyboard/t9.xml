@@ -1,16 +1,28 @@
 <keyboard3 xmlns="https://schemas.unicode.org/cldr/45/keyboard3" conformsTo="45" locale="en">
+    <displays>
+        <display keyId="t9-2" display="2&#10;ABC" />
+        <display keyId="t9-3" display="3&#10;DEF" />
+        <display keyId="t9-4" display="4&#10;GHI" />
+        <display keyId="t9-5" display="5&#10;JKL" />
+        <display keyId="t9-6" display="6&#10;MNO" />
+        <display keyId="t9-7" display="7&#10;PQRS" />
+        <display keyId="t9-8" display="8&#10;TUV" />
+        <display keyId="t9-9" display="9&#10;WXYZ" />
+        <display keyId="t9-back" display="ABC" />
+    </displays>
+
     <keys>
-        <key id="t9-2" output="abc" display="2 ABC" />
-        <key id="t9-3" output="def" display="3 DEF" />
-        <key id="t9-4" output="ghi" display="4 GHI" />
-        <key id="t9-5" output="jkl" display="5 JKL" />
-        <key id="t9-6" output="mno" display="6 MNO" />
-        <key id="t9-7" output="pqrs" display="7 PQRS" />
-        <key id="t9-8" output="tuv" display="8 TUV" />
-        <key id="t9-9" output="wxyz" display="9 WXYZ" />
+        <key id="t9-2" output="abc" />
+        <key id="t9-3" output="def" />
+        <key id="t9-4" output="ghi" />
+        <key id="t9-5" output="jkl" />
+        <key id="t9-6" output="mno" />
+        <key id="t9-7" output="pqrs" />
+        <key id="t9-8" output="tuv" />
+        <key id="t9-9" output="wxyz" />
         <key id="t9-space" output=" " stretch="true" />
         <key id="t9-bksp" output="@k3:action/backspace" />
-        <key id="t9-back" output="@fl:action/toggle_pinyin" display="ABC" />
+        <key id="t9-back" output="@fl:action/toggle_pinyin" />
     </keys>
 
     <layers formId="touch" minDeviceWidth="1">
