@@ -9,7 +9,8 @@
         <display keyId="t9-7" display="7&#10;PQRS" />
         <display keyId="t9-8" display="8&#10;TUV" />
         <display keyId="t9-9" display="9&#10;WXYZ" />
-        <display keyId="t9-back" display="ABC" />
+        <display keyId="t9-at" display="@#" />
+        <display keyId="t9-back" display="中英" />
     </displays>
 
     <keys>
@@ -23,15 +24,16 @@
         <key id="t9-9" output="wxyz" />
         <key id="t9-space" output=" " stretch="true" />
         <key id="t9-bksp" output="@k3:action/backspace" />
+        <key id="t9-at" output="@#" />
         <key id="t9-back" output="@fl:action/toggle_pinyin" />
     </keys>
 
     <layers formId="touch" minDeviceWidth="1">
         <import path="flex://org.florisboard.k3.foundation/layers-touch.xml" />
         <layer id="base">
-            <row keys="t9-2 t9-3 t9-4" />
-            <row keys="t9-5 t9-6 t9-7" />
-            <row keys="t9-8 t9-9 t9-bksp" />
+            <row keys="t9-at t9-2 t9-3 t9-bksp" />
+            <row keys="t9-4 t9-5 t9-6" />
+            <row keys="t9-7 t9-8 t9-9" />
             <row keys="t9-back t9-space" />
         </layer>
     </layers>
