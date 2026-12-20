@@ -1,4 +1,5 @@
 <keyboard3 xmlns="https://schemas.unicode.org/cldr/45/keyboard3" conformsTo="45" locale="en">
+    <info author="yijian" name="T9" layout="T9" indicator="中" />
     <displays>
         <display keyId="t9-2" display="2&#10;ABC" />
         <display keyId="t9-3" display="3&#10;DEF" />

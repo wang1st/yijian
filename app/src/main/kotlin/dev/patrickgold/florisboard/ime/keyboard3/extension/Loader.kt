@@ -63,6 +63,8 @@ suspend fun loadFoundationKeyboard(imeController: ImeController, storage: Storag
     for (report in result.reports) {
         flogError { report.cause?.stackTraceToString() ?: "" }
     }
+    val reportCount = result.reports.size
+    flogError { "loadFoundationKeyboard($layoutFile): ${if (result is K3CompileResult.Success) "ok" else "FAILED"} reports=$reportCount" }
     if (result is K3CompileResult.Success) {
         imeController.updateState {
             switchModel(result.model)
