@@ -21,8 +21,13 @@ import dev.patrickgold.florisboard.lib.devtools.flogError
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.BufferedInputStream
+import java.io.DataInputStream
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.exp
 import kotlin.math.ln
 
 /**
@@ -67,15 +72,16 @@ data class T9QueryResult(
 }
 
 /**
- * Pinyin and 9-key (T9) dictionary, Viterbi whole-sentence decoder, fuzzy pinyin expander,
- * and offline next-word predictor.
+ * High-performance Chinese Pinyin & 9-key (T9) engine backed by a pre-compiled compact binary
+ * flat-primitive-array index (`pinyin_dict.bin`, magic `"YJT9"`).
  *
- * Assets file format (`pinyin_dict.txt`), one entry per line:
- * ```
- * ni'hao,nh,你好,332885
- * ```
- * where the fields are apostrophe-separated syllable pinyin, initials, the word, and frequency.
- * Legacy compact lines without apostrophes are also tolerated gracefully.
+ * Architecture:
+ * - Zero HashMap overhead for the 500k-entry lexicon: all entries live in pre-sorted primitive
+ *   `LongArray` / `IntArray` / `ShortArray` / `ByteArray` buffers (~20 MB steady-state RAM,
+ *   ~60–100 ms cold load, ~0.5–3 ms T9 queries including full-sentence Viterbi decoding).
+ * - T9 digit strings (`'2'..'9'`, length 1..18) are encoded left-aligned into 18-digit base-10
+ *   `Long` keys so numeric order == exact lexicographic order and prefix ranges are O(log N)
+ *   binary searches with zero `String` allocations.
  */
 class PinyinEngine private constructor(
     private val streamProvider: () -> InputStream,
@@ -83,17 +89,28 @@ class PinyinEngine private constructor(
     constructor(context: Context) : this({ context.assets.open(ASSET_NAME) })
 
     companion object {
-        private const val ASSET_NAME = "pinyin_dict.txt"
-        private const val MAX_INITIAL_ENTRIES = 120
-        private const val MAX_NEXT_WORDS_PER_KEY = 16
+        private const val ASSET_NAME = "pinyin_dict.bin"
+        private const val MAGIC = 0x594A5439 // "YJT9"
+        private const val VERSION = 1
+        private const val MAX_T9_DIGITS = 18
         private const val MAX_DECODE_DIGITS = 60
-        private const val MAX_WORD_DIGITS = 28
-        private const val BEAM_WIDTH = 8
+        private const val BEAM_WIDTH = 6
         private const val LOG_TOTAL_TOKENS = 18.0
         private const val PHRASE_COHESION_BONUS = 1.6
-        private const val PREFIX_PENALTY = 2.2
+        private const val PREFIX_PENALTY = 4.2
         private const val JIANPIN_PENALTY = 5.4
         private const val FUZZY_SYLLABLE_PENALTY = 1.4
+        private const val MAX_PREFIX_SCAN_SHORT = 4_000
+        private const val MAX_PREFIX_SCAN_LONG = 16_000
+        private const val MAX_PREFIX_WINNERS = 24
+        private const val MAX_SINGLE_PREFIX_WINNERS = 20
+
+        private val POW10 = LongArray(MAX_T9_DIGITS + 1).apply {
+            this[0] = 1L
+            for (i in 1..MAX_T9_DIGITS) {
+                this[i] = this[i - 1] * 10L
+            }
+        }
 
         private val COMMON_FOLLOWUPS = listOf(
             "的", "了", "吗", "呢", "啊", "吧", "是", "在", "我", "你", "他", "也", "都", "就", "不", "很",
@@ -101,61 +118,250 @@ class PinyinEngine private constructor(
 
         /** Factory for JVM unit tests loading directly from a file or resource stream. */
         fun fromStreamProvider(provider: () -> InputStream): PinyinEngine = PinyinEngine(provider)
+
+        private fun encodeDigitsSlice(digits: String, start: Int, end: Int): Long {
+            val len = end - start
+            var v = 0L
+            for (i in start until end) {
+                v = v * 10L + (digits[i] - '0')
+            }
+            return v * POW10[MAX_T9_DIGITS - len]
+        }
+
+        private fun encodeDigits(digits: String): Long = encodeDigitsSlice(digits, 0, digits.length)
+
+        private fun prefixUpperKey(loKey: Long, len: Int): Long {
+            return if (len >= MAX_T9_DIGITS) loKey + 1L else loKey + POW10[MAX_T9_DIGITS - len]
+        }
+
+        private fun lowerBoundLong(arr: LongArray, target: Long): Int {
+            var lo = 0
+            var hi = arr.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (arr[mid] < target) lo = mid + 1 else hi = mid
+            }
+            return lo
+        }
+
+        private fun readLongArray(dis: DataInputStream, count: Int, buf: ByteArray): LongArray {
+            val out = LongArray(count)
+            val bb = ByteBuffer.wrap(buf).order(ByteOrder.BIG_ENDIAN)
+            val maxPerChunk = buf.size / 8
+            var pos = 0
+            while (pos < count) {
+                val chunk = minOf(maxPerChunk, count - pos)
+                dis.readFully(buf, 0, chunk * 8)
+                bb.position(0)
+                bb.limit(chunk * 8)
+                bb.asLongBuffer().get(out, pos, chunk)
+                pos += chunk
+            }
+            return out
+        }
+
+        private fun readIntArray(dis: DataInputStream, count: Int, buf: ByteArray): IntArray {
+            val out = IntArray(count)
+            val bb = ByteBuffer.wrap(buf).order(ByteOrder.BIG_ENDIAN)
+            val maxPerChunk = buf.size / 4
+            var pos = 0
+            while (pos < count) {
+                val chunk = minOf(maxPerChunk, count - pos)
+                dis.readFully(buf, 0, chunk * 4)
+                bb.position(0)
+                bb.limit(chunk * 4)
+                bb.asIntBuffer().get(out, pos, chunk)
+                pos += chunk
+            }
+            return out
+        }
+
+        private fun readShortArray(dis: DataInputStream, count: Int, buf: ByteArray): ShortArray {
+            val out = ShortArray(count)
+            val bb = ByteBuffer.wrap(buf).order(ByteOrder.BIG_ENDIAN)
+            val maxPerChunk = buf.size / 2
+            var pos = 0
+            while (pos < count) {
+                val chunk = minOf(maxPerChunk, count - pos)
+                dis.readFully(buf, 0, chunk * 2)
+                bb.position(0)
+                bb.limit(chunk * 2)
+                bb.asShortBuffer().get(out, pos, chunk)
+                pos += chunk
+            }
+            return out
+        }
     }
 
-    data class Entry(val word: String, val freq: Int)
-
-    data class DictEntry(
-        val word: String,
-        val syllablePinyin: String,
-        val freq: Int,
-    )
-
-    private class Index(
-        // 26-key full pinyin indices (compact keys only to minimize heap on 580k+ dict)
-        val byFullPinyin: Map<String, List<Entry>>,
-        val byInitials: Map<String, List<Entry>>,
-        val singleChars: List<Entry>,
-        val singleByPinyin: Map<String, List<Entry>>,
-        // 9-key T9 indices
-        val t9ByFullDigits: Map<String, List<DictEntry>>,
-        val t9ByInitialDigits: Map<String, List<DictEntry>>,
-        val t9SingleByDigits: Map<String, List<DictEntry>>,
-        val syllablesByDigits: Map<String, List<String>>,
-        val syllablePrefixesByDigits: Map<String, List<String>>,
-        val syllableFreqSum: Map<String, Long>,
-        // Offline next-word prediction index (prefix -> [(suffix, freq)])
-        val nextWordIndex: Map<String, List<Entry>>,
+    /**
+     * Flat primitive-array backing store loaded directly from `pinyin_dict.bin`.
+     */
+    private class BinaryIndex(
+        // Section 1: Syllable table (~414 entries)
+        val sylStrings: Array<String>,
+        val sylLengths: IntArray,
+        val sylFreqSums: LongArray,
+        val sylIdByText: HashMap<String, Int>,
+        val validSyllables: Set<String>,
+        val syllablesByDigits: HashMap<String, List<String>>,
+        val syllablePrefixesByDigits: HashMap<String, List<String>>,
+        val syllablePrefixKeys: HashSet<Long>,
+        // Section 2: Main entries sorted by (t9Key ASC, freq DESC)
+        val entryCount: Int,
+        val t9Keys: LongArray,
+        val freqs: IntArray,
+        val wordOffsets: IntArray,
+        val wordBytes: ByteArray,
+        val sylOffsets: IntArray,
+        val sylIds: ShortArray,
+        // Section 3: Pre-built Jianpin T9 index
+        val initKeys: LongArray,
+        val initOffsets: IntArray,
+        val initEntryIndices: IntArray,
+        // Section 4: Pre-built single-character T9 index
+        val singleT9Keys: LongArray,
+        val singleEntryIndices: IntArray,
+        // Section 5: Pre-built offline next-word prediction index
+        val nextKeyCount: Int,
+        val nextKeyOffsets: IntArray,
+        val nextKeyBytes: ByteArray,
+        val nextValGroupOffsets: IntArray,
+        val nextValStrOffsets: IntArray,
+        val nextValBytes: ByteArray,
+        // Precomputed top common single characters for empty 26-key state
+        val topCommonChars: List<String>,
     ) {
-        val validSyllables: Set<String> get() = syllableFreqSum.keys
+        fun wordCharCount(entryIdx: Int): Int = sylOffsets[entryIdx + 1] - sylOffsets[entryIdx]
 
-        val sortedKeys: Array<String> by lazy {
-            byFullPinyin.keys.sorted().toTypedArray()
+        fun decodeWord(entryIdx: Int): String {
+            val start = wordOffsets[entryIdx]
+            val end = wordOffsets[entryIdx + 1]
+            return String(wordBytes, start, end - start, Charsets.UTF_8)
         }
 
-        val sortedSingleKeys: Array<String> by lazy {
-            singleByPinyin.keys.sorted().toTypedArray()
+        fun decodePinyin(entryIdx: Int): String {
+            val sStart = sylOffsets[entryIdx]
+            val sEnd = sylOffsets[entryIdx + 1]
+            if (sEnd - sStart == 1) {
+                return sylStrings[sylIds[sStart].toInt() and 0xFFFF]
+            }
+            val sb = StringBuilder((sEnd - sStart) * 5)
+            for (k in sStart until sEnd) {
+                if (k > sStart) sb.append('\'')
+                sb.append(sylStrings[sylIds[k].toInt() and 0xFFFF])
+            }
+            return sb.toString()
         }
 
-        val sortedT9FullKeys: Array<String> by lazy {
-            t9ByFullDigits.keys.sorted().toTypedArray()
+        fun t9DigitLen(entryIdx: Int): Int {
+            val sStart = sylOffsets[entryIdx]
+            val sEnd = sylOffsets[entryIdx + 1]
+            var total = 0
+            for (k in sStart until sEnd) {
+                total += sylLengths[sylIds[k].toInt() and 0xFFFF]
+            }
+            return total
         }
 
-        val sortedT9SingleKeys: Array<String> by lazy {
-            t9SingleByDigits.keys.sorted().toTypedArray()
+        fun matchesCompactLatin(entryIdx: Int, latin: String): Boolean {
+            val sStart = sylOffsets[entryIdx]
+            val sEnd = sylOffsets[entryIdx + 1]
+            var pos = 0
+            val targetLen = latin.length
+            for (k in sStart until sEnd) {
+                val syl = sylStrings[sylIds[k].toInt() and 0xFFFF]
+                val sl = syl.length
+                if (pos + sl > targetLen) return false
+                for (i in 0 until sl) {
+                    if (syl[i] != latin[pos + i]) return false
+                }
+                pos += sl
+            }
+            return pos == targetLen
+        }
+
+        fun startsWithCompactLatin(entryIdx: Int, prefix: String): Boolean {
+            val sStart = sylOffsets[entryIdx]
+            val sEnd = sylOffsets[entryIdx + 1]
+            var pos = 0
+            val targetLen = prefix.length
+            for (k in sStart until sEnd) {
+                val syl = sylStrings[sylIds[k].toInt() and 0xFFFF]
+                val sl = syl.length
+                for (i in 0 until sl) {
+                    if (pos == targetLen) return true
+                    if (syl[i] != prefix[pos]) return false
+                    pos++
+                }
+                if (pos == targetLen) return true
+            }
+            return pos == targetLen
+        }
+
+        fun matchesInitialsLatin(entryIdx: Int, initials: String): Boolean {
+            val sStart = sylOffsets[entryIdx]
+            val sEnd = sylOffsets[entryIdx + 1]
+            if (sEnd - sStart != initials.length) return false
+            for (i in 0 until initials.length) {
+                val syl = sylStrings[sylIds[sStart + i].toInt() and 0xFFFF]
+                if (syl.isEmpty() || syl[0] != initials[i]) return false
+            }
+            return true
+        }
+
+        fun findInitBucketIndex(key: Long): Int {
+            val idx = lowerBoundLong(initKeys, key)
+            return if (idx < initKeys.size && initKeys[idx] == key) idx else -1
+        }
+
+        fun findNextWordGroup(prefix: String): Int {
+            if (nextKeyCount == 0 || prefix.isEmpty()) return -1
+            val needle = prefix.toByteArray(Charsets.UTF_8)
+            var lo = 0
+            var hi = nextKeyCount - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val cmp = compareNextKey(mid, needle)
+                when {
+                    cmp < 0 -> lo = mid + 1
+                    cmp > 0 -> hi = mid - 1
+                    else -> return mid
+                }
+            }
+            return -1
+        }
+
+        private fun compareNextKey(keyIdx: Int, needle: ByteArray): Int {
+            val start = nextKeyOffsets[keyIdx]
+            val len = nextKeyOffsets[keyIdx + 1] - start
+            val minLen = minOf(len, needle.size)
+            for (i in 0 until minLen) {
+                val a = nextKeyBytes[start + i].toInt() and 0xFF
+                val b = needle[i].toInt() and 0xFF
+                if (a != b) return a - b
+            }
+            return len - needle.size
+        }
+
+        fun decodeNextWord(valIdx: Int): String {
+            val start = nextValStrOffsets[valIdx]
+            val end = nextValStrOffsets[valIdx + 1]
+            return String(nextValBytes, start, end - start, Charsets.UTF_8)
         }
     }
 
-    /** Cached T9 digit-key fuzzy equivalence map for the active [FuzzyPinyinConfig]. */
+    /** Cached T9 digit-key fuzzy equivalence tables for the active [FuzzyPinyinConfig]. */
     private class FuzzyDigitCache(
         val config: FuzzyPinyinConfig,
-        /** Single-syllable digit key -> distinct fuzzy-equivalent digit keys (excluding self). */
-        val singleDigitAlts: Map<String, List<String>>,
+        /** Single-syllable T9 Long key -> distinct fuzzy-equivalent T9 Long keys (excluding self). */
+        val singleKeyAlts: HashMap<Long, LongArray>,
+        /** Single-syllable digit string -> distinct fuzzy-equivalent digit strings (excluding self). */
+        val singleDigitAlts: HashMap<String, List<String>>,
         /** Single-letter digit -> fuzzy-equivalent jianpin digits (excluding self). */
-        val initialDigitAlts: Map<Char, List<Char>>,
+        val initialDigitAlts: HashMap<Char, List<Char>>,
     )
 
-    private val indexRef = AtomicReference<Index?>(null)
+    private val indexRef = AtomicReference<BinaryIndex?>(null)
     private val fuzzyCacheRef = AtomicReference<FuzzyDigitCache?>(null)
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
@@ -165,7 +371,7 @@ class PinyinEngine private constructor(
 
     val isReady: Boolean get() = indexRef.get() != null
 
-    /** Loads the dictionary synchronously on the calling thread (mainly for tests). */
+    /** Loads the binary dictionary synchronously on the calling thread (mainly for tests). */
     fun loadSync() {
         if (isReady) return
         val built = loadFromStream()
@@ -173,6 +379,7 @@ class PinyinEngine private constructor(
         _ready.value = true
     }
 
+    /** Asynchronously loads the binary dictionary off the UI thread. Safe to call repeatedly. */
     fun preload() {
         if (isReady || loading) return
         loading = true
@@ -181,34 +388,234 @@ class PinyinEngine private constructor(
                 val built = loadFromStream()
                 indexRef.set(built)
                 _ready.value = true
-            } catch (e: Exception) {
-                runCatching { flogError { "yijian pinyin: failed to load dictionary: ${e.message}" } }
+            } catch (t: Throwable) {
+                runCatching {
+                    flogError { "yijian pinyin: failed to load binary dict: ${t.javaClass.simpleName}: ${t.message}" }
+                }
             } finally {
                 loading = false
             }
         }, "yijian-pinyin-load").start()
     }
 
-    private fun getFuzzyCache(config: FuzzyPinyinConfig, index: Index): FuzzyDigitCache? {
+    private fun loadFromStream(): BinaryIndex {
+        val t0 = System.nanoTime()
+        val buf = ByteArray(65_536)
+
+        streamProvider().use { rawStream ->
+            val dis = DataInputStream(BufferedInputStream(rawStream, 65_536))
+            val magic = dis.readInt()
+            val version = dis.readInt()
+            check(magic == MAGIC && version == VERSION) {
+                "Unsupported pinyin_dict.bin header: magic=0x${magic.toString(16)} version=$version"
+            }
+
+            // Section 1: Syllables
+            val sylCount = dis.readInt()
+            val sylStrings = Array(sylCount) { "" }
+            val sylLengths = IntArray(sylCount)
+            val sylFreqSums = LongArray(sylCount)
+            val sylIdByText = HashMap<String, Int>(sylCount * 2)
+            val validSyllables = HashSet<String>(sylCount * 2)
+
+            for (i in 0 until sylCount) {
+                val len = dis.readUnsignedByte()
+                dis.readFully(buf, 0, len)
+                val s = String(buf, 0, len, Charsets.US_ASCII)
+                val freqSum = dis.readLong()
+                sylStrings[i] = s
+                sylLengths[i] = len
+                sylFreqSums[i] = freqSum
+                sylIdByText[s] = i
+                if (freqSum > 0L) {
+                    validSyllables.add(s)
+                }
+            }
+
+            // Section 2: Main entries
+            val entryCount = dis.readInt()
+            val t9Keys = readLongArray(dis, entryCount, buf)
+            val freqs = readIntArray(dis, entryCount, buf)
+            val wordOffsets = readIntArray(dis, entryCount + 1, buf)
+            val wordBytesLen = dis.readInt()
+            val wordBytes = ByteArray(wordBytesLen)
+            dis.readFully(wordBytes)
+            val sylOffsets = readIntArray(dis, entryCount + 1, buf)
+            val sylIdsLen = dis.readInt()
+            val sylIds = readShortArray(dis, sylIdsLen, buf)
+
+            // Section 3: Jianpin T9 index
+            val initKeyCount = dis.readInt()
+            val initKeys = readLongArray(dis, initKeyCount, buf)
+            val initOffsets = readIntArray(dis, initKeyCount + 1, buf)
+            val initEntriesLen = dis.readInt()
+            val initEntryIndices = readIntArray(dis, initEntriesLen, buf)
+
+            // Section 4: Single-char T9 index
+            val singleCount = dis.readInt()
+            val singleT9Keys = readLongArray(dis, singleCount, buf)
+            val singleEntryIndices = readIntArray(dis, singleCount, buf)
+
+            // Section 5: Offline next-word prediction index
+            val nextKeyCount = dis.readInt()
+            val nextKeyOffsets = readIntArray(dis, nextKeyCount + 1, buf)
+            val nextKeyBytesLen = dis.readInt()
+            val nextKeyBytes = ByteArray(nextKeyBytesLen)
+            dis.readFully(nextKeyBytes)
+            val nextValGroupOffsets = readIntArray(dis, nextKeyCount + 1, buf)
+            val nvCount = dis.readInt()
+            val nextValStrOffsets = readIntArray(dis, nvCount + 1, buf)
+            val nextValBytesLen = dis.readInt()
+            val nextValBytes = ByteArray(nextValBytesLen)
+            dis.readFully(nextValBytes)
+
+            // Build lightweight helper tables from the ~414 syllables (~40 KB total)
+            val sylByDigitsMut = HashMap<String, MutableList<String>>(300)
+            val prefixFreqSum = HashMap<String, Long>(1024)
+            for (i in 0 until sylCount) {
+                val totalFreq = sylFreqSums[i]
+                if (totalFreq <= 0L) continue
+                val syl = sylStrings[i]
+                val d = T9KeyMap.pinyinToDigits(syl)
+                if (d.isNotEmpty()) {
+                    sylByDigitsMut.getOrPut(d) { ArrayList(4) }.add(syl)
+                }
+                for (len in 1..syl.length) {
+                    val p = syl.substring(0, len)
+                    prefixFreqSum[p] = (prefixFreqSum[p] ?: 0L) + totalFreq
+                }
+            }
+            val syllablesByDigits = HashMap<String, List<String>>(sylByDigitsMut.size * 2)
+            for ((d, list) in sylByDigitsMut) {
+                list.sortByDescending { sylFreqSums[sylIdByText[it] ?: 0] }
+                syllablesByDigits[d] = list
+            }
+
+            val prefixByDigitsMut = HashMap<String, MutableList<String>>(600)
+            val syllablePrefixKeys = HashSet<Long>(1024)
+            for (p in prefixFreqSum.keys) {
+                val d = T9KeyMap.pinyinToDigits(p)
+                if (d.isNotEmpty()) {
+                    prefixByDigitsMut.getOrPut(d) { ArrayList(4) }.add(p)
+                    if (d.length <= MAX_T9_DIGITS) {
+                        syllablePrefixKeys.add(encodeDigits(d))
+                    }
+                }
+            }
+            val syllablePrefixesByDigits = HashMap<String, List<String>>(prefixByDigitsMut.size * 2)
+            for ((d, list) in prefixByDigitsMut) {
+                list.sortByDescending { prefixFreqSum[it] ?: 0L }
+                syllablePrefixesByDigits[d] = list
+            }
+
+            // Precompute top 32 common single characters (scanning 21k ints takes <0.5 ms)
+            val topSingleCap = 32
+            val topSingleIdx = IntArray(topSingleCap)
+            val topSingleFreq = IntArray(topSingleCap)
+            var topSingleCount = 0
+            var minTopFreq = 0
+            for (i in 0 until singleCount) {
+                val eIdx = singleEntryIndices[i]
+                val f = freqs[eIdx]
+                if (topSingleCount == topSingleCap && f <= minTopFreq) continue
+                // Insert into sorted small array (desc by freq)
+                var pos = topSingleCount
+                if (pos == topSingleCap) pos--
+                while (pos > 0 && f > topSingleFreq[pos - 1]) {
+                    topSingleFreq[pos] = topSingleFreq[pos - 1]
+                    topSingleIdx[pos] = topSingleIdx[pos - 1]
+                    pos--
+                }
+                topSingleFreq[pos] = f
+                topSingleIdx[pos] = eIdx
+                if (topSingleCount < topSingleCap) topSingleCount++
+                minTopFreq = topSingleFreq[topSingleCount - 1]
+            }
+            val topCommonChars = ArrayList<String>(topSingleCount)
+            val seenCommon = HashSet<String>(topSingleCount * 2)
+            for (i in 0 until topSingleCount) {
+                val eIdx = topSingleIdx[i]
+                val w = String(wordBytes, wordOffsets[eIdx], wordOffsets[eIdx + 1] - wordOffsets[eIdx], Charsets.UTF_8)
+                if (seenCommon.add(w)) topCommonChars.add(w)
+            }
+
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+            runCatching {
+                flogError { "yijian pinyin: loaded binary index ($entryCount entries, $sylCount syls) in ${elapsedMs}ms" }
+            }
+
+            return BinaryIndex(
+                sylStrings = sylStrings,
+                sylLengths = sylLengths,
+                sylFreqSums = sylFreqSums,
+                sylIdByText = sylIdByText,
+                validSyllables = validSyllables,
+                syllablesByDigits = syllablesByDigits,
+                syllablePrefixesByDigits = syllablePrefixesByDigits,
+                syllablePrefixKeys = syllablePrefixKeys,
+                entryCount = entryCount,
+                t9Keys = t9Keys,
+                freqs = freqs,
+                wordOffsets = wordOffsets,
+                wordBytes = wordBytes,
+                sylOffsets = sylOffsets,
+                sylIds = sylIds,
+                initKeys = initKeys,
+                initOffsets = initOffsets,
+                initEntryIndices = initEntryIndices,
+                singleT9Keys = singleT9Keys,
+                singleEntryIndices = singleEntryIndices,
+                nextKeyCount = nextKeyCount,
+                nextKeyOffsets = nextKeyOffsets,
+                nextKeyBytes = nextKeyBytes,
+                nextValGroupOffsets = nextValGroupOffsets,
+                nextValStrOffsets = nextValStrOffsets,
+                nextValBytes = nextValBytes,
+                topCommonChars = topCommonChars,
+            )
+        }
+    }
+
+    private fun isStandaloneSyllable(syl: String, index: BinaryIndex): Boolean {
+        if (syl.isEmpty()) return false
+        if (syl.length == 1) {
+            return syl == "a" || syl == "e" || syl == "o"
+        }
+        val id = index.sylIdByText[syl] ?: return false
+        return index.sylFreqSums[id] > 0L
+    }
+
+    private fun getFuzzyCache(config: FuzzyPinyinConfig, index: BinaryIndex): FuzzyDigitCache? {
         if (!config.isActive) return null
         val cached = fuzzyCacheRef.get()
         if (cached != null && cached.config == config) return cached
 
         val valid = index.validSyllables
-        val singleAlts = HashMap<String, List<String>>(256)
+        val singleDigitAlts = HashMap<String, List<String>>(256)
+        val singleKeyAlts = HashMap<Long, LongArray>(256)
         for ((digitKey, syls) in index.syllablesByDigits) {
             val altDigits = LinkedHashSet<String>()
             for (syl in syls) {
                 if (!isStandaloneSyllable(syl, index)) continue
-                for (exp in config.expandSyllable(syl, valid)) {
-                    val expDigits = T9KeyMap.pinyinToDigits(exp)
+                for (expSyl in config.expandSyllable(syl, valid)) {
+                    val expDigits = T9KeyMap.pinyinToDigits(expSyl)
                     if (expDigits.isNotEmpty() && expDigits != digitKey) {
                         altDigits.add(expDigits)
                     }
                 }
             }
             if (altDigits.isNotEmpty()) {
-                singleAlts[digitKey] = altDigits.toList()
+                val list = altDigits.toList()
+                singleDigitAlts[digitKey] = list
+                if (digitKey.length <= MAX_T9_DIGITS) {
+                    val longList = ArrayList<Long>(list.size)
+                    for (ad in list) {
+                        if (ad.length <= MAX_T9_DIGITS) longList.add(encodeDigits(ad))
+                    }
+                    if (longList.isNotEmpty()) {
+                        singleKeyAlts[encodeDigits(digitKey)] = longList.toLongArray()
+                    }
+                }
             }
         }
 
@@ -224,183 +631,13 @@ class PinyinEngine private constructor(
             if (alts.isNotEmpty()) initAlts[d] = alts.toList()
         }
 
-        val built = FuzzyDigitCache(config, singleAlts, initAlts)
+        val built = FuzzyDigitCache(config, singleKeyAlts, singleDigitAlts, initAlts)
         fuzzyCacheRef.set(built)
         return built
     }
 
-    private fun loadFromStream(): Index {
-        val byFull = HashMap<String, MutableList<Entry>>(360_000)
-        val byInitialsRaw = HashMap<String, MutableList<Entry>>(60_000)
-        val singles = ArrayList<Entry>(24_000)
-        val singleByPinyin = HashMap<String, MutableList<Entry>>(512)
-
-        val t9ByFull = HashMap<String, MutableList<DictEntry>>(320_000)
-        val t9ByInit = HashMap<String, MutableList<DictEntry>>(16_000)
-        val t9Single = HashMap<String, MutableList<DictEntry>>(300)
-        val syllableFreqSum = HashMap<String, Long>(512)
-        val nextWordRaw = HashMap<String, MutableMap<String, Int>>(40_000)
-
-        streamProvider().bufferedReader().useLines { lines ->
-            for (line in lines) {
-                if (line.isEmpty()) continue
-                val c1 = line.indexOf(',')
-                if (c1 <= 0) continue
-                val c2 = line.indexOf(',', c1 + 1)
-                if (c2 <= c1) continue
-                val c3 = line.indexOf(',', c2 + 1)
-                if (c3 <= c2) continue
-                val full = line.substring(0, c1)
-                val initials = line.substring(c1 + 1, c2)
-                val word = line.substring(c2 + 1, c3)
-                val freq = line.substring(c3 + 1).toIntOrNull() ?: continue
-
-                val hasApos = full.indexOf('\'') >= 0
-                val isSingle = word.length == 1
-
-                if (isSingle) {
-                    val entry = Entry(word, freq)
-                    byFull.getOrPut(full) { ArrayList(4) }.add(entry)
-                    byInitialsRaw.getOrPut(initials) { ArrayList(4) }.add(entry)
-                    singles.add(entry)
-                    singleByPinyin.getOrPut(full) { ArrayList(8) }.add(entry)
-
-                    val t9 = T9KeyMap.pinyinToDigits(full)
-                    if (t9.isNotEmpty()) {
-                        val de = DictEntry(word, full, freq)
-                        t9ByFull.getOrPut(t9) { ArrayList(4) }.add(de)
-                        t9Single.getOrPut(t9) { ArrayList(8) }.add(de)
-                    }
-                    syllableFreqSum[full] = (syllableFreqSum[full] ?: 0L) + freq
-                } else if (hasApos) {
-                    val compact = full.replace("'", "")
-                    val entry = Entry(word, freq)
-                    byFull.getOrPut(compact) { ArrayList(2) }.add(entry)
-                    byInitialsRaw.getOrPut(initials) { ArrayList(4) }.add(entry)
-
-                    val t9Full = T9KeyMap.pinyinToDigits(compact)
-                    val de = DictEntry(word, full, freq)
-                    if (t9Full.isNotEmpty()) {
-                        t9ByFull.getOrPut(t9Full) { ArrayList(3) }.add(de)
-                    }
-                    val t9Init = T9KeyMap.pinyinToDigits(initials)
-                    if (t9Init.isNotEmpty()) {
-                        t9ByInit.getOrPut(t9Init) { ArrayList(4) }.add(de)
-                    }
-
-                    // Populate offline next-word prediction index from high-frequency phrases.
-                    if (freq >= 500 && word.length in 2..4) {
-                        val p1 = word.substring(0, 1)
-                        val s1 = word.substring(1)
-                        val map1 = nextWordRaw.getOrPut(p1) { HashMap(8) }
-                        map1[s1] = maxOf(map1[s1] ?: 0, freq)
-                        if (word.length >= 3) {
-                            val p2 = word.substring(0, 2)
-                            val s2 = word.substring(2)
-                            val map2 = nextWordRaw.getOrPut(p2) { HashMap(4) }
-                            map2[s2] = maxOf(map2[s2] ?: 0, freq)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Sort 26-key buckets & cap initials buckets to keep RAM lean
-        byFull.values.forEach { it.sortByDescending { e -> e.freq } }
-        val byInitials = HashMap<String, List<Entry>>(byInitialsRaw.size)
-        for ((k, list) in byInitialsRaw) {
-            list.sortByDescending { it.freq }
-            val dedup = ArrayList<Entry>(minOf(list.size, MAX_INITIAL_ENTRIES))
-            val seen = HashSet<String>(MAX_INITIAL_ENTRIES)
-            for (e in list) {
-                if (seen.add(e.word)) {
-                    dedup.add(e)
-                    if (dedup.size >= MAX_INITIAL_ENTRIES) break
-                }
-            }
-            byInitials[k] = dedup
-        }
-        singles.sortByDescending { it.freq }
-        singleByPinyin.values.forEach { it.sortByDescending { e -> e.freq } }
-
-        // Sort T9 buckets
-        t9ByFull.values.forEach { it.sortByDescending { e -> e.freq } }
-        t9Single.values.forEach { it.sortByDescending { e -> e.freq } }
-        val t9ByInitTrimmed = HashMap<String, List<DictEntry>>(t9ByInit.size)
-        for ((k, list) in t9ByInit) {
-            list.sortByDescending { it.freq }
-            val dedup = ArrayList<DictEntry>(minOf(list.size, MAX_INITIAL_ENTRIES))
-            val seen = HashSet<String>(MAX_INITIAL_ENTRIES)
-            for (de in list) {
-                if (seen.add(de.word)) {
-                    dedup.add(de)
-                    if (dedup.size >= MAX_INITIAL_ENTRIES) break
-                }
-            }
-            t9ByInitTrimmed[k] = dedup
-        }
-
-        // Build valid syllable & syllable-prefix maps keyed by T9 digits
-        val sylByDigitsMut = HashMap<String, MutableList<String>>(300)
-        val prefixFreqSum = HashMap<String, Long>(1024)
-        for ((syl, totalFreq) in syllableFreqSum) {
-            val d = T9KeyMap.pinyinToDigits(syl)
-            if (d.isNotEmpty()) {
-                sylByDigitsMut.getOrPut(d) { ArrayList(4) }.add(syl)
-            }
-            for (len in 1..syl.length) {
-                val p = syl.substring(0, len)
-                prefixFreqSum[p] = (prefixFreqSum[p] ?: 0L) + totalFreq
-            }
-        }
-        val syllablesByDigits = HashMap<String, List<String>>(sylByDigitsMut.size)
-        for ((d, list) in sylByDigitsMut) {
-            list.sortByDescending { syllableFreqSum[it] ?: 0L }
-            syllablesByDigits[d] = list
-        }
-
-        val prefixByDigitsMut = HashMap<String, MutableList<String>>(600)
-        for (p in prefixFreqSum.keys) {
-            val d = T9KeyMap.pinyinToDigits(p)
-            if (d.isNotEmpty()) {
-                prefixByDigitsMut.getOrPut(d) { ArrayList(4) }.add(p)
-            }
-        }
-        val syllablePrefixesByDigits = HashMap<String, List<String>>(prefixByDigitsMut.size)
-        for ((d, list) in prefixByDigitsMut) {
-            list.sortByDescending { prefixFreqSum[it] ?: 0L }
-            syllablePrefixesByDigits[d] = list
-        }
-
-        // Finalize next-word index
-        val nextWordIndex = HashMap<String, List<Entry>>(nextWordRaw.size)
-        for ((k, map) in nextWordRaw) {
-            nextWordIndex[k] = map.entries
-                .sortedByDescending { it.value }
-                .take(MAX_NEXT_WORDS_PER_KEY)
-                .map { Entry(it.key, it.value) }
-        }
-
-        runCatching {
-            flogError { "yijian pinyin: loaded ${byFull.size} pinyin keys, ${t9ByFull.size} T9 keys" }
-        }
-        return Index(
-            byFullPinyin = byFull,
-            byInitials = byInitials,
-            singleChars = singles,
-            singleByPinyin = singleByPinyin,
-            t9ByFullDigits = t9ByFull,
-            t9ByInitialDigits = t9ByInitTrimmed,
-            t9SingleByDigits = t9Single,
-            syllablesByDigits = syllablesByDigits,
-            syllablePrefixesByDigits = syllablePrefixesByDigits,
-            syllableFreqSum = syllableFreqSum,
-            nextWordIndex = nextWordIndex,
-        )
-    }
-
     // -------------------------------------------------------------------------
-    // 26-key Full Pinyin API (with Fuzzy Pinyin support)
+    // 26-key Full Pinyin API (zero extra RAM: searches the same binary index!)
     // -------------------------------------------------------------------------
 
     /**
@@ -418,52 +655,95 @@ class PinyinEngine private constructor(
         }
         val typed = input.lowercase().trim().replace("'", "")
         if (typed.isEmpty()) return emptyList()
+        val t9Digits = T9KeyMap.pinyinToDigits(typed)
+        if (t9Digits.isEmpty() || t9Digits.length > MAX_T9_DIGITS) return emptyList()
 
         val exactSingle = LinkedHashMap<String, Int>(32)
         val multi = LinkedHashMap<String, Int>(64)
         val prefixSingle = LinkedHashMap<String, Int>(32)
 
-        fun add(e: Entry, pinyin: String, weightScale: Double = 1.0) {
+        fun addEntry(entryIdx: Int, exactSingleMatch: Boolean, weightScale: Double = 1.0) {
+            val isSingle = index.wordCharCount(entryIdx) == 1
             val map = when {
-                e.word.length == 1 && pinyin == typed -> exactSingle
-                e.word.length == 1 -> prefixSingle
+                isSingle && exactSingleMatch -> exactSingle
+                isSingle -> prefixSingle
                 else -> multi
             }
-            val eff = (e.freq * weightScale).toInt().coerceAtLeast(1)
-            map[e.word] = maxOf(map[e.word] ?: 0, eff)
+            val word = index.decodeWord(entryIdx)
+            val eff = (index.freqs[entryIdx] * weightScale).toInt().coerceAtLeast(1)
+            map[word] = maxOf(map[word] ?: 0, eff)
         }
 
-        fun addAll(entries: List<Entry>?, pinyin: String, weightScale: Double = 1.0) {
-            entries ?: return
-            for (e in entries) {
-                if (exactSingle.size + multi.size + prefixSingle.size >= limit * 4) return
-                add(e, pinyin, weightScale)
+        val capTotal = limit * 4
+
+        // 1. Exact full match
+        val exactKey = encodeDigits(t9Digits)
+        val exLo = lowerBoundLong(index.t9Keys, exactKey)
+        val exHi = lowerBoundLong(index.t9Keys, exactKey + 1L)
+        for (i in exLo until exHi) {
+            if (exactSingle.size + multi.size + prefixSingle.size >= capTotal) break
+            if (index.matchesCompactLatin(i, typed)) {
+                addEntry(i, exactSingleMatch = true)
             }
         }
 
-        addAll(index.byFullPinyin[typed], typed)
-        addAll(index.byInitials[typed], typed)
+        // 2. Jianpin (initials) match
+        if (typed.length in 2..6) {
+            val initBucket = index.findInitBucketIndex(exactKey)
+            if (initBucket >= 0) {
+                val bStart = index.initOffsets[initBucket]
+                val bEnd = index.initOffsets[initBucket + 1]
+                for (p in bStart until bEnd) {
+                    if (exactSingle.size + multi.size + prefixSingle.size >= capTotal) break
+                    val eIdx = index.initEntryIndices[p]
+                    if (index.matchesInitialsLatin(eIdx, typed)) {
+                        addEntry(eIdx, exactSingleMatch = false)
+                    }
+                }
+            }
+        }
 
-        // Fuzzy pinyin expansion for 26-key input
+        // 3. Fuzzy 26-key expansion
         if (fuzzyConfig.isActive) {
-            val fuzzyVariants = expandLatinFuzzy(typed, fuzzyConfig, index)
-            for (variant in fuzzyVariants) {
-                addAll(index.byFullPinyin[variant], typed, weightScale = 0.45)
+            for (variant in expandLatinFuzzy(typed, fuzzyConfig, index)) {
+                val vd = T9KeyMap.pinyinToDigits(variant)
+                if (vd.isEmpty() || vd.length > MAX_T9_DIGITS) continue
+                val vk = encodeDigits(vd)
+                val vLo = lowerBoundLong(index.t9Keys, vk)
+                val vHi = lowerBoundLong(index.t9Keys, vk + 1L)
+                for (i in vLo until vHi) {
+                    if (exactSingle.size + multi.size + prefixSingle.size >= capTotal) break
+                    if (index.matchesCompactLatin(i, variant)) {
+                        addEntry(i, exactSingleMatch = true, weightScale = 0.45)
+                    }
+                }
             }
         }
 
-        var i = lowerBound(index.sortedKeys, typed)
-        while (i < index.sortedKeys.size && index.sortedKeys[i].startsWith(typed)) {
-            val key = index.sortedKeys[i]
-            addAll(index.byFullPinyin[key], key)
-            if (exactSingle.size + multi.size + prefixSingle.size >= limit * 4) break
-            i++
-        }
-        var j = lowerBound(index.sortedSingleKeys, typed)
-        while (j < index.sortedSingleKeys.size && index.sortedSingleKeys[j].startsWith(typed)) {
-            val key = index.sortedSingleKeys[j]
-            addAll(index.singleByPinyin[key], key)
-            j++
+        // 4. Prefix matches (multi + single)
+        if (t9Digits.length < MAX_T9_DIGITS) {
+            val pfxHiKey = prefixUpperKey(exactKey, t9Digits.length)
+            val pLo = exHi
+            val pHi = lowerBoundLong(index.t9Keys, pfxHiKey)
+            var scanned = 0
+            for (i in pLo until pHi) {
+                if (exactSingle.size + multi.size + prefixSingle.size >= capTotal) break
+                if (scanned++ >= 4_000) break
+                if (index.startsWithCompactLatin(i, typed)) {
+                    addEntry(i, exactSingleMatch = false)
+                }
+            }
+            if (typed.length <= 6) {
+                val sLo = lowerBoundLong(index.singleT9Keys, exactKey)
+                val sHi = lowerBoundLong(index.singleT9Keys, pfxHiKey)
+                for (j in sLo until sHi) {
+                    val eIdx = index.singleEntryIndices[j]
+                    val syl = index.sylStrings[index.sylIds[index.sylOffsets[eIdx]].toInt() and 0xFFFF]
+                    if (syl.startsWith(typed)) {
+                        addEntry(eIdx, exactSingleMatch = (syl == typed))
+                    }
+                }
+            }
         }
 
         val exactSorted = exactSingle.entries.sortedByDescending { it.value }.map { it.key }
@@ -472,14 +752,12 @@ class PinyinEngine private constructor(
         return (exactSorted + multiSorted + prefixSorted).take(300)
     }
 
-    /** Segments a 26-key compact pinyin string into syllables and generates fuzzy variants. */
     private fun expandLatinFuzzy(
         compact: String,
         config: FuzzyPinyinConfig,
-        index: Index,
+        index: BinaryIndex,
     ): List<String> {
         val valid = index.validSyllables
-        // Simple greedy + alternate segmentation into valid syllables (up to 4 syllables)
         val segs = ArrayList<List<String>>(4)
         fun dfs(pos: Int, cur: MutableList<String>) {
             if (segs.size >= 4) return
@@ -525,18 +803,20 @@ class PinyinEngine private constructor(
     /** Candidates for an empty query, useful as a starting row. */
     fun commonCharacters(limit: Int = 20): List<String> {
         val index = indexRef.get() ?: return emptyList()
-        return index.singleChars.take(limit).map { it.word }
+        return index.topCommonChars.take(limit)
     }
 
     // -------------------------------------------------------------------------
-    // 9-key T9 Decoding Engine (Doubao / Sogou grade + Fuzzy Pinyin)
+    // 9-key T9 Decoding Engine (Flat Binary Index + Viterbi Beam Search)
     // -------------------------------------------------------------------------
 
-    private data class ParsedT9Input(
+    private class ParsedT9Input(
         val digits: String,
         val forcedBreaks: BooleanArray,
+        val hasForcedBreaks: Boolean,
         val trailingSep: Boolean,
         val effectivePinned: List<String>,
+        val pinnedIsComplete: BooleanArray,
         val pinnedDigitSpans: List<IntRange>,
         val pinnedDigitLen: Int,
     )
@@ -544,6 +824,7 @@ class PinyinEngine private constructor(
     private fun parseT9Input(
         rawDigits: String,
         pinnedSyllables: List<String>,
+        index: BinaryIndex,
     ): ParsedT9Input {
         val cleanDigits = StringBuilder(rawDigits.length)
         val breakIndices = ArrayList<Int>(4)
@@ -568,9 +849,11 @@ class PinyinEngine private constructor(
         val digits = cleanDigits.toString()
         val n = digits.length
         val forcedBreaks = BooleanArray(n + 1)
+        var hasForcedBreaks = false
         for (idx in breakIndices) {
             if (idx in 1 until n) {
                 forcedBreaks[idx] = true
+                hasForcedBreaks = true
             }
         }
 
@@ -586,99 +869,154 @@ class PinyinEngine private constructor(
             spans.add(offset until (offset + pin.length))
             offset += pin.length
         }
+        val pinnedIsComplete = BooleanArray(effectivePinned.size) { i ->
+            isStandaloneSyllable(effectivePinned[i], index)
+        }
 
         return ParsedT9Input(
             digits = digits,
             forcedBreaks = forcedBreaks,
+            hasForcedBreaks = hasForcedBreaks,
             trailingSep = trailingSep,
             effectivePinned = effectivePinned,
+            pinnedIsComplete = pinnedIsComplete,
             pinnedDigitSpans = spans,
             pinnedDigitLen = offset,
         )
     }
 
-    private fun isStandaloneSyllable(syl: String, index: Index): Boolean {
-        if (syl.isEmpty()) return false
-        if (syl.length == 1) {
-            return syl == "a" || syl == "e" || syl == "o"
-        }
-        return index.syllableFreqSum.containsKey(syl)
-    }
-
+    /** Zero-allocation constraint check directly against an entry's syllable ID slice. */
     private fun matchesConstraints(
-        syllablePinyin: String,
+        entryIdx: Int,
         startPos: Int,
         parsed: ParsedT9Input,
-        index: Index,
+        index: BinaryIndex,
         requireEndBoundaryAtInputEnd: Boolean = false,
     ): Boolean {
+        if (!parsed.hasForcedBreaks &&
+            parsed.effectivePinned.isEmpty() &&
+            !(requireEndBoundaryAtInputEnd && parsed.trailingSep)
+        ) {
+            return true
+        }
         val n = parsed.digits.length
         var pos = startPos
-        var sylStart = 0
         var pinIdx = 0
-        while (pinIdx < parsed.pinnedDigitSpans.size && parsed.pinnedDigitSpans[pinIdx].last < startPos) {
+        val pinCount = parsed.pinnedDigitSpans.size
+        while (pinIdx < pinCount && parsed.pinnedDigitSpans[pinIdx].last < startPos) {
             pinIdx++
         }
 
-        val len = syllablePinyin.length
-        while (sylStart < len) {
-            val nextSep = syllablePinyin.indexOf('\'', sylStart).let { if (it < 0) len else it }
-            val syl = syllablePinyin.substring(sylStart, nextSep)
-            val sylEnd = pos + syl.length
+        val sStart = index.sylOffsets[entryIdx]
+        val sEnd = index.sylOffsets[entryIdx + 1]
+        for (k in sStart until sEnd) {
+            val sid = index.sylIds[k].toInt() and 0xFFFF
+            val sylEnd = pos + index.sylLengths[sid]
 
-            val checkLimit = minOf(sylEnd, n)
-            for (b in (pos + 1) until checkLimit) {
-                if (parsed.forcedBreaks[b]) return false
+            if (parsed.hasForcedBreaks) {
+                val checkLimit = minOf(sylEnd, n)
+                for (b in (pos + 1) until checkLimit) {
+                    if (parsed.forcedBreaks[b]) return false
+                }
             }
             if (requireEndBoundaryAtInputEnd && parsed.trailingSep && pos < n && sylEnd > n) {
                 return false
             }
 
-            while (pinIdx < parsed.pinnedDigitSpans.size) {
+            while (pinIdx < pinCount) {
                 val span = parsed.pinnedDigitSpans[pinIdx]
                 if (span.first >= sylEnd) break
                 val pin = parsed.effectivePinned[pinIdx]
-                val pinIsCompleteSyllable = isStandaloneSyllable(pin, index)
-                if (pinIsCompleteSyllable) {
+                val syl = index.sylStrings[sid]
+                if (parsed.pinnedIsComplete[pinIdx]) {
                     if (span.first != pos || span.last + 1 != sylEnd || syl != pin) return false
                 } else {
                     if (span.first != pos || !syl.startsWith(pin)) return false
                 }
                 pinIdx++
             }
-
             pos = sylEnd
-            sylStart = nextSep + 1
         }
 
-        if (pinIdx < parsed.pinnedDigitSpans.size) {
+        if (pinIdx < pinCount) {
             val span = parsed.pinnedDigitSpans[pinIdx]
             if (pos > span.first && pos <= span.last) return false
         }
         return true
     }
 
-    private fun matchesJianpinConstraints(
+    /** Constraint check for user-learned phrases stored as apostrophe-separated strings. */
+    private fun matchesConstraintsStr(
         syllablePinyin: String,
         startPos: Int,
         parsed: ParsedT9Input,
-        index: Index,
     ): Boolean {
-        if (parsed.effectivePinned.isEmpty()) return true
-        val syls = syllablePinyin.split('\'')
+        if (!parsed.hasForcedBreaks && parsed.effectivePinned.isEmpty()) return true
+        val n = parsed.digits.length
+        var pos = startPos
+        var sylStart = 0
         var pinIdx = 0
-        var digitPos = startPos
-        for (syl in syls) {
-            while (pinIdx < parsed.pinnedDigitSpans.size && parsed.pinnedDigitSpans[pinIdx].last < digitPos) {
+        val pinCount = parsed.pinnedDigitSpans.size
+        while (pinIdx < pinCount && parsed.pinnedDigitSpans[pinIdx].last < startPos) {
+            pinIdx++
+        }
+        val len = syllablePinyin.length
+        while (sylStart < len) {
+            val nextSep = syllablePinyin.indexOf('\'', sylStart).let { if (it < 0) len else it }
+            val syl = syllablePinyin.substring(sylStart, nextSep)
+            val sylEnd = pos + syl.length
+            if (parsed.hasForcedBreaks) {
+                val checkLimit = minOf(sylEnd, n)
+                for (b in (pos + 1) until checkLimit) {
+                    if (parsed.forcedBreaks[b]) return false
+                }
+            }
+            while (pinIdx < pinCount) {
+                val span = parsed.pinnedDigitSpans[pinIdx]
+                if (span.first >= sylEnd) break
+                val pin = parsed.effectivePinned[pinIdx]
+                if (parsed.pinnedIsComplete[pinIdx]) {
+                    if (span.first != pos || span.last + 1 != sylEnd || syl != pin) return false
+                } else {
+                    if (span.first != pos || !syl.startsWith(pin)) return false
+                }
                 pinIdx++
             }
-            if (pinIdx < parsed.pinnedDigitSpans.size) {
+            pos = sylEnd
+            sylStart = nextSep + 1
+        }
+        if (pinIdx < pinCount) {
+            val span = parsed.pinnedDigitSpans[pinIdx]
+            if (pos > span.first && pos <= span.last) return false
+        }
+        return true
+    }
+
+    /** Zero-allocation jianpin constraint check against syllable IDs. */
+    private fun matchesJianpinConstraints(
+        entryIdx: Int,
+        startPos: Int,
+        parsed: ParsedT9Input,
+        index: BinaryIndex,
+    ): Boolean {
+        if (parsed.effectivePinned.isEmpty()) return true
+        val sStart = index.sylOffsets[entryIdx]
+        val sEnd = index.sylOffsets[entryIdx + 1]
+        var pinIdx = 0
+        val pinCount = parsed.pinnedDigitSpans.size
+        var digitPos = startPos
+        for (k in sStart until sEnd) {
+            while (pinIdx < pinCount && parsed.pinnedDigitSpans[pinIdx].last < digitPos) {
+                pinIdx++
+            }
+            if (pinIdx < pinCount) {
                 val span = parsed.pinnedDigitSpans[pinIdx]
                 val pin = parsed.effectivePinned[pinIdx]
                 if (digitPos in span) {
+                    val syl = index.sylStrings[index.sylIds[k].toInt() and 0xFFFF]
                     if (pin.length == 1) {
                         if (!syl.startsWith(pin)) return false
-                    } else if (isStandaloneSyllable(pin, index)) {
+                    } else if (parsed.pinnedIsComplete[pinIdx]) {
                         return false
                     } else {
                         if (!syl.startsWith(pin)) return false
@@ -696,14 +1034,13 @@ class PinyinEngine private constructor(
      */
     private fun generateFuzzyT9FullVariants(
         parsed: ParsedT9Input,
-        index: Index,
+        index: BinaryIndex,
         fuzzyCache: FuzzyDigitCache,
     ): List<Pair<String, Int>> {
         val digits = parsed.digits
         val n = digits.length
-        if (n == 0 || n > 20 || parsed.effectivePinned.isNotEmpty()) return emptyList()
+        if (n == 0 || n > MAX_T9_DIGITS || parsed.effectivePinned.isNotEmpty()) return emptyList()
 
-        // Find top syllable-digit segmentations of `digits` (up to 4 syllables)
         val segs = ArrayList<List<String>>(6)
         fun dfs(pos: Int, cur: MutableList<String>) {
             if (segs.size >= 6) return
@@ -713,10 +1050,12 @@ class PinyinEngine private constructor(
             }
             if (cur.size >= 4) return
             var maxEnd = minOf(n, pos + 6)
-            for (b in (pos + 1) until maxEnd) {
-                if (parsed.forcedBreaks[b]) {
-                    maxEnd = b
-                    break
+            if (parsed.hasForcedBreaks) {
+                for (b in (pos + 1) until maxEnd) {
+                    if (parsed.forcedBreaks[b]) {
+                        maxEnd = b
+                        break
+                    }
                 }
             }
             for (end in maxEnd downTo (pos + 1)) {
@@ -747,7 +1086,7 @@ class PinyinEngine private constructor(
                 for ((pref, pDiff) in combos) {
                     for ((opt, oDiff) in options) {
                         val totalDiff = pDiff + oDiff
-                        if (totalDiff <= 2) {
+                        if (totalDiff <= 2 && pref.length + opt.length <= MAX_T9_DIGITS) {
                             next.add((pref + opt) to totalDiff)
                             if (next.size >= 24) break
                         }
@@ -757,7 +1096,7 @@ class PinyinEngine private constructor(
                 combos = next
             }
             for ((variant, diff) in combos) {
-                if (diff > 0 && variant != digits) {
+                if (diff > 0 && variant != digits && variant.length <= MAX_T9_DIGITS) {
                     val prev = out[variant]
                     if (prev == null || diff < prev) out[variant] = diff
                 }
@@ -766,7 +1105,7 @@ class PinyinEngine private constructor(
         return out.entries.map { it.key to it.value }
     }
 
-    private data class BeamNode(
+    private class BeamNode(
         val text: String,
         val pinyin: String,
         val score: Double,
@@ -774,28 +1113,25 @@ class PinyinEngine private constructor(
     )
 
     private fun wordTransitionScore(
-        word: String,
+        wordLen: Int,
         freq: Int,
-        userFreq: UserWordFrequency?,
+        userBoost: Int,
         penalty: Double = 0.0,
         cohesionScale: Double = PHRASE_COHESION_BONUS,
     ): Double {
-        val effFreq = freq.toLong() + (userFreq?.boostFor(word)?.toLong() ?: 0L)
-        // Rare dictionary words (freq < 20) get reduced cohesion bonus so natural high-frequency
-        // single-char pairs aren't beaten by obscure transliterations.
-        val effCohesion = if (word.length > 1 && effFreq < 20L) cohesionScale * 0.4 else cohesionScale
+        val effFreq = freq.toLong() + userBoost.toLong()
+        val effCohesion = if (wordLen > 1 && effFreq < 20L) cohesionScale * 0.4 else cohesionScale
         return ln(effFreq.toDouble() + 1.0) - LOG_TOTAL_TOKENS +
-            (word.length - 1) * effCohesion - penalty
+            (wordLen - 1) * effCohesion - penalty
     }
 
     /**
      * Viterbi beam search decoding arbitrary-length T9 digit sequences into full sentences,
-     * handling multi-char phrases, single chars, fuzzy equivalents, user-learned phrases,
-     * and trailing incomplete syllables.
+     * using incremental Long keys and binary search with zero substring allocations in the hot loop.
      */
     private fun decodeSentenceBeam(
         parsed: ParsedT9Input,
-        index: Index,
+        index: BinaryIndex,
         userFreq: UserWordFrequency?,
         fuzzyCache: FuzzyDigitCache?,
     ): List<Pair<T9Candidate, Double>> {
@@ -803,23 +1139,27 @@ class PinyinEngine private constructor(
         val n = digits.length
         if (n == 0) return emptyList()
 
+        val hasUserBoosts = userFreq != null && userFreq.hasWordBoosts
+        val hasLearned = userFreq != null && userFreq.hasLearnedPhrases
+
         val dp = Array<ArrayList<BeamNode>>(n + 1) { ArrayList(BEAM_WIDTH) }
         dp[0].add(BeamNode(text = "", pinyin = "", score = 0.0, segments = 0))
 
         fun pushNode(pos: Int, node: BeamNode) {
             val bucket = dp[pos]
-            val existingIdx = bucket.indexOfFirst { it.text == node.text }
-            if (existingIdx >= 0) {
-                if (node.score > bucket[existingIdx].score) {
-                    bucket[existingIdx] = node
-                    bucket.sortByDescending { it.score }
+            for (idx in bucket.indices) {
+                if (bucket[idx].text == node.text) {
+                    if (node.score > bucket[idx].score) {
+                        bucket[idx] = node
+                        bucket.sortByDescending { it.score }
+                    }
+                    return
                 }
-                return
             }
             if (bucket.size < BEAM_WIDTH) {
                 bucket.add(node)
                 bucket.sortByDescending { it.score }
-            } else if (node.score > bucket.last().score) {
+            } else if (node.score > bucket[bucket.lastIndex].score) {
                 bucket[bucket.lastIndex] = node
                 bucket.sortByDescending { it.score }
             }
@@ -828,18 +1168,22 @@ class PinyinEngine private constructor(
         for (pos in 0 until n) {
             val beam = dp[pos]
             if (beam.isEmpty()) continue
-            val maxEnd = minOf(n, pos + MAX_WORD_DIGITS)
+            val maxEnd = minOf(n, pos + MAX_T9_DIGITS)
+            var keyPrefix = 0L
 
-            // 1. Exact dictionary + user-learned transitions covering [pos, end)
+            // 1. Exact dictionary + user-learned + fuzzy + jianpin transitions covering [pos, end)
             for (end in (pos + 1)..maxEnd) {
-                val sub = digits.substring(pos, end)
+                val spanLen = end - pos
+                keyPrefix = keyPrefix * 10L + (digits[end - 1] - '0')
+                val exactKey = keyPrefix * POW10[MAX_T9_DIGITS - spanLen]
 
-                // User-learned phrases at [pos, end)
-                if (userFreq != null) {
-                    val learned = userFreq.learnedPhrasesFor(sub)
+                // 1a. User-learned phrases at [pos, end)
+                if (hasLearned) {
+                    val learned = userFreq.learnedPhrasesFor(digits.substring(pos, end))
                     for (lp in learned) {
-                        if (!matchesConstraints(lp.syllablePinyin, pos, parsed, index)) continue
-                        val gain = wordTransitionScore(lp.word, 80_000 + lp.count * 40_000, userFreq)
+                        if (!matchesConstraintsStr(lp.syllablePinyin, pos, parsed)) continue
+                        val boost = if (hasUserBoosts) userFreq.boostFor(lp.word) else 0
+                        val gain = wordTransitionScore(lp.word.length, 80_000 + lp.count * 40_000, boost)
                         for (prev in beam) {
                             pushNode(
                                 end,
@@ -854,45 +1198,62 @@ class PinyinEngine private constructor(
                     }
                 }
 
-                // Static dictionary entries at [pos, end)
-                val entries = index.t9ByFullDigits[sub]
-                if (entries != null) {
+                // 1b. Static dictionary entries at [pos, end) via O(log N) binary search
+                val lo = lowerBoundLong(index.t9Keys, exactKey)
+                val hi = if (lo < index.entryCount && index.t9Keys[lo] == exactKey) {
+                    lowerBoundLong(index.t9Keys, exactKey + 1L)
+                } else {
+                    lo
+                }
+                if (lo < hi) {
                     var added = 0
-                    val cap = if (end - pos <= 6) 6 else 4
-                    for (e in entries) {
-                        if (!matchesConstraints(e.syllablePinyin, pos, parsed, index)) continue
-                        val gain = wordTransitionScore(e.word, e.freq, userFreq)
+                    val cap = if (spanLen <= 6) 6 else 4
+                    val scanLimit = if (hasUserBoosts) minOf(hi, lo + 32) else hi
+                    for (i in lo until scanLimit) {
+                        if (!matchesConstraints(i, pos, parsed, index)) continue
+                        val word = index.decodeWord(i)
+                        val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
+                        if (added >= cap && boost == 0) {
+                            if (!hasUserBoosts) break else continue
+                        }
+                        val py = index.decodePinyin(i)
+                        val gain = wordTransitionScore(index.wordCharCount(i), index.freqs[i], boost)
                         for (prev in beam) {
                             pushNode(
                                 end,
                                 BeamNode(
-                                    text = prev.text + e.word,
-                                    pinyin = if (prev.pinyin.isEmpty()) e.syllablePinyin else "${prev.pinyin}'${e.syllablePinyin}",
+                                    text = prev.text + word,
+                                    pinyin = if (prev.pinyin.isEmpty()) py else "${prev.pinyin}'$py",
                                     score = prev.score + gain,
                                     segments = prev.segments + 1,
                                 ),
                             )
                         }
                         added++
-                        if (added >= cap) break
+                        if (!hasUserBoosts && added >= cap) break
                     }
                 }
 
-                // Fuzzy single-syllable transitions inside sentences
-                val spanLen = end - pos
+                // 1c. Fuzzy single-syllable transitions inside sentences
                 if (fuzzyCache != null && spanLen in 1..6 && parsed.effectivePinned.isEmpty()) {
-                    val fuzzyAlts = fuzzyCache.singleDigitAlts[sub]
-                    if (fuzzyAlts != null) {
-                        for (altDigits in fuzzyAlts) {
-                            val altEntries = index.t9SingleByDigits[altDigits] ?: continue
-                            for (e in altEntries.take(3)) {
-                                val gain = wordTransitionScore(e.word, e.freq, userFreq, penalty = FUZZY_SYLLABLE_PENALTY)
+                    val altKeys = fuzzyCache.singleKeyAlts[exactKey]
+                    if (altKeys != null) {
+                        for (altKey in altKeys) {
+                            val sLo = lowerBoundLong(index.singleT9Keys, altKey)
+                            if (sLo >= index.singleT9Keys.size || index.singleT9Keys[sLo] != altKey) continue
+                            val sHi = minOf(lowerBoundLong(index.singleT9Keys, altKey + 1L), sLo + 3)
+                            for (j in sLo until sHi) {
+                                val eIdx = index.singleEntryIndices[j]
+                                val word = index.decodeWord(eIdx)
+                                val py = index.decodePinyin(eIdx)
+                                val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
+                                val gain = wordTransitionScore(1, index.freqs[eIdx], boost, penalty = FUZZY_SYLLABLE_PENALTY)
                                 for (prev in beam) {
                                     pushNode(
                                         end,
                                         BeamNode(
-                                            text = prev.text + e.word,
-                                            pinyin = if (prev.pinyin.isEmpty()) e.syllablePinyin else "${prev.pinyin}'${e.syllablePinyin}",
+                                            text = prev.text + word,
+                                            pinyin = if (prev.pinyin.isEmpty()) py else "${prev.pinyin}'$py",
                                             score = prev.score + gain,
                                             segments = prev.segments + 1,
                                         ),
@@ -903,17 +1264,23 @@ class PinyinEngine private constructor(
                     }
                 }
 
-                // Jianpin transitions for short 2..3 digit spans inside a sentence
-                if (spanLen in 2..3 && entries.isNullOrEmpty()) {
-                    val initEntries = index.t9ByInitialDigits[sub]
-                    if (initEntries != null) {
+                // 1d. Jianpin transitions for short 2..3 digit spans inside a sentence
+                if (spanLen in 2..3 && lo == hi) {
+                    val bucketIdx = index.findInitBucketIndex(exactKey)
+                    if (bucketIdx >= 0) {
+                        val bStart = index.initOffsets[bucketIdx]
+                        val bEnd = index.initOffsets[bucketIdx + 1]
                         var added = 0
-                        for (e in initEntries) {
-                            if (!matchesJianpinConstraints(e.syllablePinyin, pos, parsed, index)) continue
+                        for (p in bStart until bEnd) {
+                            val eIdx = index.initEntryIndices[p]
+                            if (!matchesJianpinConstraints(eIdx, pos, parsed, index)) continue
+                            val word = index.decodeWord(eIdx)
+                            val py = index.decodePinyin(eIdx)
+                            val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
                             val gain = wordTransitionScore(
-                                word = e.word,
-                                freq = e.freq,
-                                userFreq = userFreq,
+                                wordLen = index.wordCharCount(eIdx),
+                                freq = index.freqs[eIdx],
+                                userBoost = boost,
                                 penalty = JIANPIN_PENALTY,
                                 cohesionScale = 0.0,
                             )
@@ -921,8 +1288,8 @@ class PinyinEngine private constructor(
                                 pushNode(
                                     end,
                                     BeamNode(
-                                        text = prev.text + e.word,
-                                        pinyin = if (prev.pinyin.isEmpty()) e.syllablePinyin else "${prev.pinyin}'${e.syllablePinyin}",
+                                        text = prev.text + word,
+                                        pinyin = if (prev.pinyin.isEmpty()) py else "${prev.pinyin}'$py",
                                         score = prev.score + gain,
                                         segments = prev.segments + 1,
                                     ),
@@ -935,39 +1302,53 @@ class PinyinEngine private constructor(
                 }
             }
 
-            // 2. Trailing incomplete syllable/word prefix at the very end [pos, n)
+            // 2. Trailing incomplete syllable at the very end [pos, n)
             val tailLen = n - pos
             if (tailLen in 1..6 && !parsed.trailingSep) {
-                val tail = digits.substring(pos, n)
-                if (index.syllablePrefixesByDigits.containsKey(tail)) {
-                    var j = lowerBound(index.sortedT9SingleKeys, tail)
-                    var added = 0
-                    while (j < index.sortedT9SingleKeys.size && index.sortedT9SingleKeys[j].startsWith(tail)) {
-                        val key = index.sortedT9SingleKeys[j]
-                        if (key != tail) {
-                            val list = index.t9SingleByDigits[key]
-                            if (list != null) {
-                                for (e in list.take(2)) {
-                                    if (!matchesConstraints(e.syllablePinyin, pos, parsed, index)) continue
-                                    val gain = wordTransitionScore(e.word, e.freq, userFreq, penalty = PREFIX_PENALTY)
-                                    for (prev in beam) {
-                                        pushNode(
-                                            n,
-                                            BeamNode(
-                                                text = prev.text + e.word,
-                                                pinyin = if (prev.pinyin.isEmpty()) e.syllablePinyin else "${prev.pinyin}'${e.syllablePinyin}",
-                                                score = prev.score + gain,
-                                                segments = prev.segments + 1,
-                                            ),
-                                        )
-                                    }
-                                    added++
-                                    if (added >= 4) break
-                                }
-                            }
+                val tailKey = encodeDigitsSlice(digits, pos, n)
+                if (index.syllablePrefixKeys.contains(tailKey)) {
+                    val hiKey = prefixUpperKey(tailKey, tailLen)
+                    val sLo = lowerBoundLong(index.singleT9Keys, tailKey + 1L)
+                    val sHi = lowerBoundLong(index.singleT9Keys, hiKey)
+                    // Pick top 4 highest-frequency matching single chars across the prefix range
+                    val topIdx = IntArray(4)
+                    val topFreq = IntArray(4)
+                    var topCount = 0
+                    var minF = 0
+                    for (j in sLo until sHi) {
+                        val eIdx = index.singleEntryIndices[j]
+                        val f = index.freqs[eIdx]
+                        if (topCount == 4 && f <= minF) continue
+                        if (!matchesConstraints(eIdx, pos, parsed, index)) continue
+                        var insertPos = topCount
+                        if (insertPos == 4) insertPos--
+                        while (insertPos > 0 && f > topFreq[insertPos - 1]) {
+                            topFreq[insertPos] = topFreq[insertPos - 1]
+                            topIdx[insertPos] = topIdx[insertPos - 1]
+                            insertPos--
                         }
-                        if (added >= 4) break
-                        j++
+                        topFreq[insertPos] = f
+                        topIdx[insertPos] = eIdx
+                        if (topCount < 4) topCount++
+                        minF = topFreq[topCount - 1]
+                    }
+                    for (t in 0 until topCount) {
+                        val eIdx = topIdx[t]
+                        val word = index.decodeWord(eIdx)
+                        val py = index.decodePinyin(eIdx)
+                        val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
+                        val gain = wordTransitionScore(1, index.freqs[eIdx], boost, penalty = PREFIX_PENALTY)
+                        for (prev in beam) {
+                            pushNode(
+                                n,
+                                BeamNode(
+                                    text = prev.text + word,
+                                    pinyin = if (prev.pinyin.isEmpty()) py else "${prev.pinyin}'$py",
+                                    score = prev.score + gain,
+                                    segments = prev.segments + 1,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -1001,11 +1382,12 @@ class PinyinEngine private constructor(
             return T9QueryResult.Empty
         }
 
-        val parsed = parseT9Input(rawDigits, pinnedSyllables)
+        val parsed = parseT9Input(rawDigits, pinnedSyllables, index)
         val digits = parsed.digits
         val n = digits.length
         if (n == 0) return T9QueryResult.Empty
 
+        val hasUserBoosts = userFreq != null && userFreq.hasWordBoosts
         val fuzzyCache = getFuzzyCache(fuzzyConfig, index)
         val scored = LinkedHashMap<String, Pair<T9Candidate, Double>>(limit * 2)
 
@@ -1016,9 +1398,8 @@ class PinyinEngine private constructor(
             }
         }
 
-        // Track syllable support scores for ranking the left-side syllable column.
         val syllableSupport = HashMap<String, Double>(32)
-        fun recordSyllableSupport(pinyin: String, score: Double) {
+        fun recordSyllableSupportStr(pinyin: String, score: Double) {
             val unpinnedOffset = parsed.pinnedDigitLen
             if (unpinnedOffset >= n) return
             var dPos = 0
@@ -1040,32 +1421,65 @@ class PinyinEngine private constructor(
             }
         }
 
-        // 1. User-learned exact full phrases (highest priority if learned)
-        if (userFreq != null) {
-            for (lp in userFreq.learnedPhrasesFor(digits)) {
-                if (!matchesConstraints(lp.syllablePinyin, 0, parsed, index)) continue
-                val s = 128.0 + ln((lp.count + 1).toDouble()) * 5.0
-                offer(T9Candidate(lp.word, lp.syllablePinyin, n, isExactFull = true), s)
-                recordSyllableSupport(lp.syllablePinyin, s)
+        fun recordSyllableSupportEntry(entryIdx: Int, score: Double) {
+            val unpinnedOffset = parsed.pinnedDigitLen
+            if (unpinnedOffset >= n) return
+            var dPos = 0
+            val sStart = index.sylOffsets[entryIdx]
+            val sEnd = index.sylOffsets[entryIdx + 1]
+            for (k in sStart until sEnd) {
+                val sid = index.sylIds[k].toInt() and 0xFFFF
+                if (dPos == unpinnedOffset) {
+                    val syl = index.sylStrings[sid]
+                    val existing = syllableSupport[syl]
+                    if (existing == null || score > existing) {
+                        syllableSupport[syl] = score
+                    }
+                    return
+                }
+                dPos += index.sylLengths[sid]
+                if (dPos > unpinnedOffset) return
             }
         }
 
-        // 2. Exact full T9 matches from dictionary (calibrated on unified probability scale)
-        val exactEntries = index.t9ByFullDigits[digits]
-        if (exactEntries != null) {
-            for (e in exactEntries) {
-                if (!matchesConstraints(e.syllablePinyin, 0, parsed, index)) continue
-                val effFreq = e.freq.toLong() + (userFreq?.boostFor(e.word)?.toLong() ?: 0L)
-                // Rare freq < 20 dictionary entries get no multi-char boost so natural Viterbi
-                // combinations outrank obscure transliterations.
+        // 1. User-learned exact full phrases (highest priority if learned)
+        if (userFreq != null && userFreq.hasLearnedPhrases) {
+            for (lp in userFreq.learnedPhrasesFor(digits)) {
+                if (!matchesConstraintsStr(lp.syllablePinyin, 0, parsed)) continue
+                val s = 128.0 + ln((lp.count + 1).toDouble()) * 5.0
+                offer(T9Candidate(lp.word, lp.syllablePinyin, n, isExactFull = true), s)
+                recordSyllableSupportStr(lp.syllablePinyin, s)
+            }
+        }
+
+        // 2. Exact full T9 matches from binary index (pre-sorted by freq DESC!)
+        val fullKey = if (n <= MAX_T9_DIGITS) encodeDigits(digits) else -1L
+        val exactLo = if (fullKey >= 0L) lowerBoundLong(index.t9Keys, fullKey) else 0
+        val exactHi = if (fullKey >= 0L && exactLo < index.entryCount && index.t9Keys[exactLo] == fullKey) {
+            lowerBoundLong(index.t9Keys, fullKey + 1L)
+        } else {
+            exactLo
+        }
+        if (exactLo < exactHi) {
+            var matched = 0
+            for (i in exactLo until exactHi) {
+                if (!matchesConstraints(i, 0, parsed, index)) continue
+                val word = index.decodeWord(i)
+                val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
+                if (matched >= 80 && boost == 0) {
+                    if (!hasUserBoosts) break else continue
+                }
+                val effFreq = index.freqs[i].toLong() + boost.toLong()
+                val wordLen = index.wordCharCount(i)
                 val bonus = when {
-                    e.word.length == 1 -> 95.0
+                    wordLen == 1 -> 95.0
                     effFreq < 20L -> 94.0
                     else -> 96.2
                 }
                 val s = bonus + ln(effFreq.toDouble() + 1.0)
-                offer(T9Candidate(e.word, e.syllablePinyin, n, isExactFull = true), s)
-                recordSyllableSupport(e.syllablePinyin, s)
+                offer(T9Candidate(word, index.decodePinyin(i), n, isExactFull = true), s)
+                recordSyllableSupportEntry(i, s)
+                matched++
             }
         }
 
@@ -1073,41 +1487,45 @@ class PinyinEngine private constructor(
         if (fuzzyCache != null) {
             val fuzzyVariants = generateFuzzyT9FullVariants(parsed, index, fuzzyCache)
             for ((variantDigits, diffCount) in fuzzyVariants) {
-                val entries = index.t9ByFullDigits[variantDigits] ?: continue
+                val vk = encodeDigits(variantDigits)
+                val vLo = lowerBoundLong(index.t9Keys, vk)
+                if (vLo >= index.entryCount || index.t9Keys[vLo] != vk) continue
+                val vHi = minOf(lowerBoundLong(index.t9Keys, vk + 1L), vLo + 12)
                 val fuzzyPenalty = diffCount * FUZZY_SYLLABLE_PENALTY
-                for (e in entries.take(12)) {
-                    val effFreq = e.freq.toLong() + (userFreq?.boostFor(e.word)?.toLong() ?: 0L)
-                    val bonus = if (e.word.length > 1) 96.0 else 94.5
+                for (i in vLo until vHi) {
+                    val word = index.decodeWord(i)
+                    val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
+                    val effFreq = index.freqs[i].toLong() + boost.toLong()
+                    val bonus = if (index.wordCharCount(i) > 1) 96.0 else 94.5
                     val s = bonus + ln(effFreq.toDouble() + 1.0) - fuzzyPenalty
-                    offer(T9Candidate(e.word, e.syllablePinyin, n, isExactFull = true), s)
+                    offer(T9Candidate(word, index.decodePinyin(i), n, isExactFull = true), s)
                 }
             }
         }
 
-        // 3. Viterbi whole-sentence beam decoding (aligned on the same scale as exact matches:
-        //    beamScore = ln(freq+1) - 18.0 + (len-1)*1.6 -> offset 113.0 puts single exact char at
-        //    95.0 + ln(freq+1) and 2-char exact word at 96.6 + ln(freq+1), so strong multi-word
-        //    combinations cleanly beat freq-3 dictionary noise while exact high-freq words still win!)
+        // 3. Viterbi whole-sentence beam decoding
         val beamResults = decodeSentenceBeam(parsed, index, userFreq, fuzzyCache)
         for ((cand, beamScore) in beamResults) {
             val rankScore = 113.0 + beamScore
             offer(cand, rankScore)
-            recordSyllableSupport(cand.pinyin, rankScore)
+            recordSyllableSupportStr(cand.pinyin, rankScore)
         }
 
         // 4. Jianpin (initials) exact match for 2..6 digits (+ fuzzy initial equivalents)
         if (n in 2..6 && !parsed.trailingSep) {
-            val initEntries = index.t9ByInitialDigits[digits]
-            if (initEntries != null) {
-                for (e in initEntries) {
-                    if (!matchesJianpinConstraints(e.syllablePinyin, 0, parsed, index)) continue
-                    val effFreq = e.freq.toLong() + (userFreq?.boostFor(e.word)?.toLong() ?: 0L)
-                    // 2-digit jianpin (e.g. "94" 中国/一个, "96" 我们) sits close to exact single chars;
-                    // 3+ digit jianpin sits cleanly below exact full-pinyin matches so 4-char jianpin
-                    // does not crowd out exact syllables like "小"/"先" (9426) or "中" (9466).
-                    val base = if (n == 2) 93.4 else 91.5
+            val initBucket = index.findInitBucketIndex(fullKey)
+            if (initBucket >= 0) {
+                val bStart = index.initOffsets[initBucket]
+                val bEnd = index.initOffsets[initBucket + 1]
+                val base = if (n == 2) 93.4 else 91.5
+                for (p in bStart until bEnd) {
+                    val eIdx = index.initEntryIndices[p]
+                    if (!matchesJianpinConstraints(eIdx, 0, parsed, index)) continue
+                    val word = index.decodeWord(eIdx)
+                    val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
+                    val effFreq = index.freqs[eIdx].toLong() + boost.toLong()
                     val s = base + ln(effFreq.toDouble() + 1.0)
-                    offer(T9Candidate(e.word, e.syllablePinyin, n, isExactFull = true), s)
+                    offer(T9Candidate(word, index.decodePinyin(eIdx), n, isExactFull = true), s)
                 }
             }
             if (fuzzyCache != null && n in 2..4 && parsed.effectivePinned.isEmpty()) {
@@ -1125,82 +1543,146 @@ class PinyinEngine private constructor(
                 }
                 for ((altInit, diff) in combos) {
                     if (diff == 0 || altInit == digits) continue
-                    val altEntries = index.t9ByInitialDigits[altInit] ?: continue
-                    for (e in altEntries.take(8)) {
-                        val effFreq = e.freq.toLong() + (userFreq?.boostFor(e.word)?.toLong() ?: 0L)
+                    val altBucket = index.findInitBucketIndex(encodeDigits(altInit))
+                    if (altBucket < 0) continue
+                    val bStart = index.initOffsets[altBucket]
+                    val bEnd = minOf(index.initOffsets[altBucket + 1], bStart + 8)
+                    for (p in bStart until bEnd) {
+                        val eIdx = index.initEntryIndices[p]
+                        val word = index.decodeWord(eIdx)
+                        val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
+                        val effFreq = index.freqs[eIdx].toLong() + boost.toLong()
                         val s = 90.0 + ln(effFreq.toDouble() + 1.0)
-                        offer(T9Candidate(e.word, e.syllablePinyin, n, isExactFull = true), s)
+                        offer(T9Candidate(word, index.decodePinyin(eIdx), n, isExactFull = true), s)
                     }
                 }
             }
         }
 
-        // 5. Prefix full-T9 matches (e.g. "946644" -> "中国", "6442" -> "你好")
-        if (n <= 12) {
-            var i = lowerBound(index.sortedT9FullKeys, digits)
-            var visitedKeys = 0
-            while (i < index.sortedT9FullKeys.size && index.sortedT9FullKeys[i].startsWith(digits)) {
-                val key = index.sortedT9FullKeys[i]
-                if (key != digits) {
-                    val entries = index.t9ByFullDigits[key]
-                    if (entries != null) {
-                        for (e in entries.take(3)) {
-                            if (!matchesConstraints(e.syllablePinyin, 0, parsed, index, requireEndBoundaryAtInputEnd = true)) continue
-                            val effFreq = e.freq.toLong() + (userFreq?.boostFor(e.word)?.toLong() ?: 0L)
-                            val extraDigits = key.length - n
-                            val base = if (e.word.length > 1) 89.0 else 80.0
-                            val s = base + ln(effFreq.toDouble() + 1.0) - extraDigits * 0.65
-                            offer(T9Candidate(e.word, e.syllablePinyin, n), s)
-                            recordSyllableSupport(e.syllablePinyin, s)
-                        }
-                    }
+        // 5. Prefix full-T9 matches (e.g. "946644" -> "中国", "7464269" -> "平安夜")
+        //    Scans primitive freqs[] directly and ONLY decodes UTF-8 strings for the top winners!
+        if (n in 2..14) {
+            val hiKey = prefixUpperKey(fullKey, n)
+            val pLo = exactHi
+            val pHi = lowerBoundLong(index.t9Keys, hiKey)
+            val maxScan = if (n == 2) MAX_PREFIX_SCAN_SHORT else MAX_PREFIX_SCAN_LONG
+            val scanEnd = minOf(pHi, pLo + maxScan)
+
+            val topIdx = IntArray(MAX_PREFIX_WINNERS)
+            val topScore = DoubleArray(MAX_PREFIX_WINNERS)
+            var topCount = 0
+            var minTopScore = -1e9
+            var minFreqCut = 0
+
+            for (i in pLo until scanEnd) {
+                val rawFreq = index.freqs[i]
+                if (!hasUserBoosts && topCount == MAX_PREFIX_WINNERS && rawFreq < minFreqCut) {
+                    continue
                 }
-                visitedKeys++
-                if (visitedKeys >= 600) break
-                i++
+                if (!matchesConstraints(i, 0, parsed, index, requireEndBoundaryAtInputEnd = true)) continue
+                val extraDigits = index.t9DigitLen(i) - n
+                if (extraDigits <= 0) continue
+                val wordLen = index.wordCharCount(i)
+                val base = if (wordLen > 1) 92.5 else 80.0
+                val effFreq = if (hasUserBoosts) {
+                    rawFreq.toLong() + userFreq.boostFor(index.decodeWord(i)).toLong()
+                } else {
+                    rawFreq.toLong()
+                }
+                val s = base + ln(effFreq.toDouble() + 1.0) - extraDigits * 0.9
+                if (topCount == MAX_PREFIX_WINNERS && s <= minTopScore) continue
+
+                var ins = topCount
+                if (ins == MAX_PREFIX_WINNERS) ins--
+                while (ins > 0 && s > topScore[ins - 1]) {
+                    topScore[ins] = topScore[ins - 1]
+                    topIdx[ins] = topIdx[ins - 1]
+                    ins--
+                }
+                topScore[ins] = s
+                topIdx[ins] = i
+                if (topCount < MAX_PREFIX_WINNERS) topCount++
+                minTopScore = topScore[topCount - 1]
+                if (!hasUserBoosts && topCount == MAX_PREFIX_WINNERS) {
+                    // Safe lower bound on required freq (best-case base=92.5, extraDigits=1 -> -0.9)
+                    val expArg = minTopScore - 91.6
+                    minFreqCut = if (expArg > 0.0) exp(expArg).toInt() else 0
+                }
+            }
+            for (t in 0 until topCount) {
+                val eIdx = topIdx[t]
+                val s = topScore[t]
+                offer(T9Candidate(index.decodeWord(eIdx), index.decodePinyin(eIdx), n), s)
+                recordSyllableSupportEntry(eIdx, s)
             }
         }
 
         // 6. Single-character prefix matches when input is short (1..5 digits), e.g. "9466" -> "中"
         if (n <= 5 && !parsed.trailingSep) {
-            var j = lowerBound(index.sortedT9SingleKeys, digits)
-            while (j < index.sortedT9SingleKeys.size && index.sortedT9SingleKeys[j].startsWith(digits)) {
-                val key = index.sortedT9SingleKeys[j]
-                if (key != digits) {
-                    val entries = index.t9SingleByDigits[key]
-                    if (entries != null) {
-                        val gap = key.length - n
-                        val base = if (gap == 1) 91.0 else 82.0
-                        for (e in entries.take(8)) {
-                            if (!matchesConstraints(e.syllablePinyin, 0, parsed, index)) continue
-                            val effFreq = e.freq.toLong() + (userFreq?.boostFor(e.word)?.toLong() ?: 0L)
-                            val s = base + ln(effFreq.toDouble() + 1.0) - gap * 0.6
-                            offer(T9Candidate(e.word, e.syllablePinyin, n), s)
-                            recordSyllableSupport(e.syllablePinyin, s)
-                        }
-                    }
+            val hiKey = prefixUpperKey(fullKey, n)
+            val sLo = lowerBoundLong(index.singleT9Keys, fullKey + 1L)
+            val sHi = lowerBoundLong(index.singleT9Keys, hiKey)
+
+            val topIdx = IntArray(MAX_SINGLE_PREFIX_WINNERS)
+            val topScore = DoubleArray(MAX_SINGLE_PREFIX_WINNERS)
+            var topCount = 0
+            var minTopScore = -1e9
+
+            for (j in sLo until sHi) {
+                val eIdx = index.singleEntryIndices[j]
+                if (!matchesConstraints(eIdx, 0, parsed, index)) continue
+                val gap = index.t9DigitLen(eIdx) - n
+                if (gap <= 0) continue
+                val base = if (gap == 1) 93.0 else 82.0
+                val effFreq = if (hasUserBoosts) {
+                    index.freqs[eIdx].toLong() + userFreq.boostFor(index.decodeWord(eIdx)).toLong()
+                } else {
+                    index.freqs[eIdx].toLong()
                 }
-                j++
+                val s = base + ln(effFreq.toDouble() + 1.0) - gap * 0.6
+                if (topCount == MAX_SINGLE_PREFIX_WINNERS && s <= minTopScore) continue
+
+                var ins = topCount
+                if (ins == MAX_SINGLE_PREFIX_WINNERS) ins--
+                while (ins > 0 && s > topScore[ins - 1]) {
+                    topScore[ins] = topScore[ins - 1]
+                    topIdx[ins] = topIdx[ins - 1]
+                    ins--
+                }
+                topScore[ins] = s
+                topIdx[ins] = eIdx
+                if (topCount < MAX_SINGLE_PREFIX_WINNERS) topCount++
+                minTopScore = topScore[topCount - 1]
+            }
+            for (t in 0 until topCount) {
+                val eIdx = topIdx[t]
+                val s = topScore[t]
+                offer(T9Candidate(index.decodeWord(eIdx), index.decodePinyin(eIdx), n), s)
+                recordSyllableSupportEntry(eIdx, s)
             }
         }
 
-        // 7. Progressive / partial-prefix candidates (step-by-step selection!)
+        // 7. Progressive / partial-prefix candidates (step-by-step selection)
         if (n >= 3) {
             val maxPrefix = minOf(n - 1, 16)
             for (prefixLen in maxPrefix downTo 1) {
                 if (parsed.pinnedDigitLen in 1 until n && prefixLen < parsed.pinnedDigitLen) continue
-                val sub = digits.substring(0, prefixLen)
-                val entries = index.t9ByFullDigits[sub] ?: continue
+                val pKey = encodeDigitsSlice(digits, 0, prefixLen)
+                val pLo = lowerBoundLong(index.t9Keys, pKey)
+                if (pLo >= index.entryCount || index.t9Keys[pLo] != pKey) continue
+                val pHi = lowerBoundLong(index.t9Keys, pKey + 1L)
                 var count = 0
                 val cap = if (prefixLen <= 6) 10 else 3
-                for (e in entries) {
-                    if (!matchesConstraints(e.syllablePinyin, 0, parsed, index)) continue
-                    val effFreq = e.freq.toLong() + (userFreq?.boostFor(e.word)?.toLong() ?: 0L)
-                    val coverageBonus = (prefixLen.toDouble() / n.toDouble()) * 14.0
-                    val multiBonus = if (e.word.length > 1) 4.0 else 0.0
+                val coverageBonus = (prefixLen.toDouble() / n.toDouble()) * 14.0
+                for (i in pLo until pHi) {
+                    if (!matchesConstraints(i, 0, parsed, index)) continue
+                    val word = index.decodeWord(i)
+                    val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
+                    val effFreq = index.freqs[i].toLong() + boost.toLong()
+                    val multiBonus = if (index.wordCharCount(i) > 1) 4.0 else 0.0
                     val s = 50.0 + coverageBonus + multiBonus + ln(effFreq.toDouble() + 1.0)
-                    offer(T9Candidate(e.word, e.syllablePinyin, consumedDigits = prefixLen), s)
-                    recordSyllableSupport(e.syllablePinyin, s)
+                    offer(T9Candidate(word, index.decodePinyin(i), consumedDigits = prefixLen), s)
+                    recordSyllableSupportEntry(i, s)
                     count++
                     if (count >= cap) break
                 }
@@ -1231,18 +1713,14 @@ class PinyinEngine private constructor(
         return isStandaloneSyllable(syl.lowercase(), index)
     }
 
-    /**
-     * Computes the ranked list of leading pinyin syllables for the unpinned portion of [parsed],
-     * displayed in the left-side T9 syllable column.
-     */
     private fun computeLeadingSyllables(
         parsed: ParsedT9Input,
-        index: Index,
+        index: BinaryIndex,
         syllableSupport: Map<String, Double>,
     ): List<String> {
         val n = parsed.digits.length
         val lastPin = parsed.effectivePinned.lastOrNull()
-        val expandingIncompletePin = lastPin != null && !isStandaloneSyllable(lastPin, index)
+        val expandingIncompletePin = lastPin != null && !parsed.pinnedIsComplete[parsed.effectivePinned.lastIndex]
         val start = if (expandingIncompletePin) {
             parsed.pinnedDigitSpans.last().first
         } else {
@@ -1251,10 +1729,12 @@ class PinyinEngine private constructor(
         if (start >= n) return emptyList()
 
         var maxEnd = minOf(n, start + 6)
-        for (b in (start + 1) until maxEnd) {
-            if (parsed.forcedBreaks[b]) {
-                maxEnd = b
-                break
+        if (parsed.hasForcedBreaks) {
+            for (b in (start + 1) until maxEnd) {
+                if (parsed.forcedBreaks[b]) {
+                    maxEnd = b
+                    break
+                }
             }
         }
 
@@ -1266,15 +1746,17 @@ class PinyinEngine private constructor(
             val sub = rem.substring(0, len)
             val tailAfter = start + len
             val tailValid = tailAfter == n ||
-                index.syllablePrefixesByDigits.containsKey(parsed.digits.substring(tailAfter, minOf(n, tailAfter + 1)))
+                index.syllablePrefixKeys.contains(encodeDigitsSlice(parsed.digits, tailAfter, tailAfter + 1))
 
             val complete = index.syllablesByDigits[sub]
             if (complete != null && tailValid) {
                 for (syl in complete) {
                     if (!isStandaloneSyllable(syl, index)) continue
-                    if (expandingIncompletePin && (!syl.startsWith(lastPin!!) || syl == lastPin)) continue
+                    if (expandingIncompletePin && (!syl.startsWith(lastPin) || syl == lastPin)) continue
                     val support = syllableSupport[syl] ?: 0.0
-                    val baseFreq = ln((index.syllableFreqSum[syl] ?: 1L).toDouble() + 1.0)
+                    val sylId = index.sylIdByText[syl]
+                    val freqSum = if (sylId != null) index.sylFreqSums[sylId] else 1L
+                    val baseFreq = ln(freqSum.toDouble() + 1.0)
                     val score = support * 2.0 + baseFreq + len * 1.5
                     completeRanked[syl] = maxOf(completeRanked[syl] ?: -1e9, score)
                 }
@@ -1286,7 +1768,7 @@ class PinyinEngine private constructor(
                     for (p in prefixes) {
                         if (completeRanked.containsKey(p)) continue
                         if (p.length == 1) continue
-                        if (expandingIncompletePin && (!p.startsWith(lastPin!!) || p.length <= lastPin.length)) continue
+                        if (expandingIncompletePin && (!p.startsWith(lastPin) || p.length <= lastPin.length)) continue
                         val support = syllableSupport[p] ?: 0.0
                         prefixFallback[p] = maxOf(prefixFallback[p] ?: -1e9, support + p.length * 0.5)
                     }
@@ -1371,13 +1853,27 @@ class PinyinEngine private constructor(
 
         if (lastCommitted.length >= 2) {
             val p2 = lastCommitted.takeLast(2)
-            index.nextWordIndex[p2]?.forEach { e ->
-                scored[e.word] = maxOf(scored[e.word] ?: 0.0, e.freq.toDouble() * 3.0)
+            val grp = index.findNextWordGroup(p2)
+            if (grp >= 0) {
+                val vStart = index.nextValGroupOffsets[grp]
+                val vEnd = index.nextValGroupOffsets[grp + 1]
+                for (k in vStart until vEnd) {
+                    val word = index.decodeNextWord(k)
+                    val score = 300.0 - (k - vStart) * 15.0
+                    scored[word] = maxOf(scored[word] ?: 0.0, score)
+                }
             }
         }
         val p1 = lastCommitted.takeLast(1)
-        index.nextWordIndex[p1]?.forEach { e ->
-            scored[e.word] = maxOf(scored[e.word] ?: 0.0, e.freq.toDouble())
+        val grp1 = index.findNextWordGroup(p1)
+        if (grp1 >= 0) {
+            val vStart = index.nextValGroupOffsets[grp1]
+            val vEnd = index.nextValGroupOffsets[grp1 + 1]
+            for (k in vStart until vEnd) {
+                val word = index.decodeNextWord(k)
+                val score = 100.0 - (k - vStart) * 6.0
+                scored[word] = maxOf(scored[word] ?: 0.0, score)
+            }
         }
 
         if (scored.size < 6) {
@@ -1399,15 +1895,5 @@ class PinyinEngine private constructor(
                     isPrediction = true,
                 )
             }
-    }
-
-    private fun lowerBound(keys: Array<String>, key: String): Int {
-        var lo = 0
-        var hi = keys.size
-        while (lo < hi) {
-            val mid = (lo + hi) ushr 1
-            if (keys[mid] < key) lo = mid + 1 else hi = mid
-        }
-        return lo
     }
 }

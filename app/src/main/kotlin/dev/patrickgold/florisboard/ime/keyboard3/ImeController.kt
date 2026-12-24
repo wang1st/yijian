@@ -278,6 +278,9 @@ class ImeController(
             pinyin.updateFuzzyConfig(config)
         }
 
+        // Eagerly preload compact binary pinyin index (~80 ms) so T9 is instant on first use.
+        pinyin.engine.preload()
+
         // TODO proper stateful compilation
         scope.launch {
             loadFoundationKeyboard(this@ImeController, storageController.activeStorage.value)

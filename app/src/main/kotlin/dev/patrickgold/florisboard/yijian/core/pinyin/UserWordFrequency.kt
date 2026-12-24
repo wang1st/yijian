@@ -55,6 +55,10 @@ class UserWordFrequency(private val storageFile: File? = null) {
         load()
     }
 
+    val hasWordBoosts: Boolean get() = wordCounts.isNotEmpty()
+
+    val hasLearnedPhrases: Boolean get() = learnedByT9.isNotEmpty()
+
     /** Returns an additive frequency boost for [word] based on user selection history. */
     fun boostFor(word: String): Int {
         val count = wordCounts[word] ?: return 0

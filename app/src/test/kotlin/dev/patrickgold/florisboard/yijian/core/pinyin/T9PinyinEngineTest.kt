@@ -31,8 +31,8 @@ class T9PinyinEngineTest : FunSpec({
 
     fun locateDictFile(): File {
         val candidates = listOf(
-            File("src/main/assets/pinyin_dict.txt"),
-            File("app/src/main/assets/pinyin_dict.txt"),
+            File("src/main/assets/pinyin_dict.bin"),
+            File("app/src/main/assets/pinyin_dict.bin"),
         )
         return candidates.first { it.exists() }
     }
@@ -67,6 +67,11 @@ class T9PinyinEngineTest : FunSpec({
             engine.queryT9("7487832").candidates.first().word shouldBe "输入法"
             engine.queryT9("3243426").candidates.first().word shouldBe "带点"
             engine.queryT9("3243426").leadingSyllables.first() shouldBe "dai"
+            // Regression test for user-reported 74642693 (ping'an'ye -> 平安夜)
+            val pinganye = engine.queryT9("74642693")
+            pinganye.candidates.first().word shouldBe "平安夜"
+            pinganye.leadingSyllables.first() shouldBe "ping"
+            engine.queryT9("7464269").candidates.take(5).map { it.word } shouldContain "平安夜"
             engine.queryT9(T9KeyMap.pinyinToDigits("weixin")).candidates.first().word shouldBe "微信"
             engine.queryT9(T9KeyMap.pinyinToDigits("zhifubao")).candidates.first().word shouldBe "支付宝"
             engine.queryT9(T9KeyMap.pinyinToDigits("yanzhengma")).candidates.first().word shouldBe "验证码"
@@ -88,6 +93,11 @@ class T9PinyinEngineTest : FunSpec({
             val jingtianDigits = T9KeyMap.pinyinToDigits("jingtian") // 54648426
             engine.queryT9(jingtianDigits, fuzzyConfig = FuzzyPinyinConfig(enabled = true, inIng = true))
                 .candidates.take(10).map { it.word } shouldContain "今天"
+
+            // pin'an'ye -> 平安夜 under in=ing fuzzy
+            val pinanyeDigits = T9KeyMap.pinyinToDigits("pinanye") // 7462693
+            engine.queryT9(pinanyeDigits, fuzzyConfig = FuzzyPinyinConfig(enabled = true, inIng = true))
+                .candidates.take(10).map { it.word } shouldContain "平安夜"
 
             val lihaoDigits = T9KeyMap.pinyinToDigits("lihao") // 54426
             engine.queryT9(lihaoDigits, fuzzyConfig = FuzzyPinyinConfig(enabled = true, nL = true))
@@ -166,6 +176,11 @@ class T9PinyinEngineTest : FunSpec({
             res.candidates.first().word shouldBe "我今天天气很好"
             res.candidates.first().consumedDigits shouldBe sentenceDigits.length
 
+            // jin tian shi sha li you -> 今天是啥理由
+            val reasonDigits = T9KeyMap.pinyinToDigits("jintianshishaliyou")
+            val reasonRes = engine.queryT9(reasonDigits)
+            reasonRes.candidates.first().word shouldBe "今天是啥理由"
+
             // ni hao zhong guo -> 你好中国
             val helloChina = engine.queryT9("6442694664486")
             helloChina.candidates.first().word shouldBe "你好中国"
@@ -188,15 +203,37 @@ class T9PinyinEngineTest : FunSpec({
             afterJintian.shouldNotBeEmpty()
         }
 
-        test("completes long sentence T9 queries within interactive latency budget") {
-            // Warm up once
-            engine.queryT9("64426")
-            val digits = T9KeyMap.pinyinToDigits("wojintiantianqihenhao")
-            val startNs = System.nanoTime()
-            val result = engine.queryT9(digits)
-            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-            result.candidates.shouldNotBeEmpty()
-            elapsedMs shouldBeLessThan 250L
+        test("cold-loads binary index quickly and completes varied T9 queries in milliseconds") {
+            // Measure fresh cold load of the 500k-entry binary dictionary
+            val loadStartNs = System.nanoTime()
+            val freshEngine = PinyinEngine.fromStreamProvider { FileInputStream(locateDictFile()) }
+            freshEngine.loadSync()
+            val loadMs = (System.nanoTime() - loadStartNs) / 1_000_000L
+            println("Binary dictionary cold load time: ${loadMs} ms")
+            loadMs shouldBeLessThan 1_500L
+
+            // Warm up JIT once
+            freshEngine.queryT9("64426")
+            val samples = listOf(
+                "74642693",
+                "64426",
+                "94664486",
+                "946644",
+                "94",
+                "3243426",
+                "546842674474254968",
+                T9KeyMap.pinyinToDigits("wojintiantianqihenhao"),
+                "6442694664486",
+                "7487832",
+            )
+            val qStartNs = System.nanoTime()
+            for (s in samples) {
+                freshEngine.queryT9(s).candidates.shouldNotBeEmpty()
+            }
+            val totalMs = (System.nanoTime() - qStartNs) / 1_000_000L
+            val avgMs = totalMs / samples.size
+            println("10 varied T9 queries total: ${totalMs} ms (avg ${avgMs} ms)")
+            avgMs shouldBeLessThan 25L
         }
     }
 
@@ -278,6 +315,20 @@ class T9PinyinEngineTest : FunSpec({
             input.onBackspace() shouldBe true
             input.rawDigits.value shouldBe ""
             input.onBackspace() shouldBe false
+        }
+
+        test("async query mode updates candidates off-thread with latest-wins semantics") {
+            val input = PinyinInput(engine, UserWordFrequency(null), asyncQueries = true)
+            input.setActive(true)
+            for (d in "74642693") {
+                input.onT9Digit(d) shouldBe true
+            }
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (input.t9Candidates.value.firstOrNull()?.word != "平安夜" && System.currentTimeMillis() < deadline) {
+                Thread.sleep(5)
+            }
+            input.t9Candidates.value.firstOrNull()?.word shouldBe "平安夜"
+            input.leadingSyllables.value.firstOrNull() shouldBe "ping"
         }
     }
 })

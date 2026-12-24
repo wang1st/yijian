@@ -110,6 +110,7 @@ fun TranslationPanel() {
     val pinyinPredictions by imeController.pinyin.predictions.collectAsState()
     val pinyinSubMode by imeController.pinyin.subMode.collectAsState()
     val pinyinActive by imeController.pinyin.active.collectAsState()
+    val pinyinEngineReady by imeController.pinyin.engineReady.collectAsState()
     val status by imeController.translationStatus.collectAsState()
     val error by imeController.translationError.collectAsState()
     val voiceMsg by imeController.voiceStatus.collectAsState()
@@ -122,7 +123,8 @@ fun TranslationPanel() {
     val candidates by imeController.translationCandidates.collectAsState()
 
     val isIncognito = imeState.flags.isIncognitoMode
-    val hasPinyinContent = pinyinComposing.isNotEmpty() || pinyinT9Candidates.isNotEmpty() || pinyinPredictions.isNotEmpty()
+    val hasPinyinContent = pinyinComposing.isNotEmpty() || pinyinRawDigits.isNotEmpty() ||
+        pinyinT9Candidates.isNotEmpty() || pinyinPredictions.isNotEmpty()
     // Pinyin mode takes over the panel while actively composing or showing predictions,
     // yielding to voice recording / transcription when the user holds spacebar to speak.
     val showPinyin = pinyinActive && !recording && !voiceBusy && hasPinyinContent
@@ -146,6 +148,7 @@ fun TranslationPanel() {
                 candidates = pinyinT9Candidates,
                 predictions = pinyinPredictions,
                 isExpanded = pinyinSubMode == T9SubMode.CANDIDATES_EXPANDED,
+                engineReady = pinyinEngineReady,
                 onPick = { cand ->
                     imeController.updateStateBlocking {
                         imeController.pinyin.commitCandidate(cand, this, isIncognito)
@@ -693,6 +696,7 @@ private fun PinyinPanel(
     candidates: List<T9Candidate>,
     predictions: List<T9Candidate>,
     isExpanded: Boolean,
+    engineReady: Boolean,
     onPick: (T9Candidate) -> Unit,
     onUnpinFrom: (Int) -> Unit,
     onRawLatin: () -> Unit,
@@ -869,6 +873,20 @@ private fun PinyinPanel(
                         modifier = Modifier.size(22.dp),
                     )
                 }
+            }
+        } else if (isComposing && !engineReady) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "词库加载中…",
+                    color = onSurface.copy(alpha = 0.55f),
+                    fontSize = 13.sp,
+                )
             }
         }
     }

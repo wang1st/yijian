@@ -20,6 +20,7 @@ import android.content.Context
 import dev.patrickgold.florisboard.ime.keyboard3.ImeController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.k3lp.lib.text.asK3String
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /** Active sub-panel inside the 9-key T9 keyboard. */
 enum class T9SubMode {
@@ -58,13 +60,21 @@ enum class T9SymbolCategory(val label: String) {
 class PinyinInput internal constructor(
     val engine: PinyinEngine,
     val userFreq: UserWordFrequency,
+    private val asyncQueries: Boolean = false,
 ) {
     constructor(context: Context) : this(
         engine = PinyinEngine(context),
         userFreq = UserWordFrequency(File(context.filesDir, "yijian_user_pinyin_freq.tsv")),
+        asyncQueries = true,
     )
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val queryGen = AtomicLong(0L)
+    @Volatile
+    private var queryJob: Job? = null
+
+    /** True once the binary pinyin dictionary has finished loading into RAM. */
+    val engineReady: StateFlow<Boolean> get() = engine.ready
 
     /** True when the keyboard is in Chinese (pinyin/T9) mode. */
     val active = MutableStateFlow(false)
@@ -345,6 +355,9 @@ class PinyinInput internal constructor(
     }
 
     private fun clearComposingOnly() {
+        queryGen.incrementAndGet()
+        queryJob?.cancel()
+        queryJob = null
         rawDigits.value = ""
         composing.value = ""
         bestRawLatin.value = ""
@@ -371,19 +384,7 @@ class PinyinInput internal constructor(
         if (t9Mode.value) refreshT9() else refresh26Key()
     }
 
-    private fun refreshT9() {
-        val raw = rawDigits.value
-        if (raw.isEmpty()) {
-            clearComposingOnly()
-            return
-        }
-        val result = engine.queryT9(
-            rawDigits = raw,
-            pinnedSyllables = pinnedSyllables.value,
-            limit = 120,
-            userFreq = userFreq,
-            fuzzyConfig = fuzzyConfig.value,
-        )
+    private fun applyT9Result(raw: String, result: T9QueryResult) {
         t9Candidates.value = result.candidates
         candidates.value = result.candidates.map { it.word }
         leadingSyllables.value = result.leadingSyllables
@@ -391,12 +392,69 @@ class PinyinInput internal constructor(
         bestRawLatin.value = result.bestRawLatin.ifEmpty { raw }
     }
 
+    private fun refreshT9() {
+        val raw = rawDigits.value
+        if (raw.isEmpty()) {
+            clearComposingOnly()
+            return
+        }
+        val pins = pinnedSyllables.value
+        val fuzzy = fuzzyConfig.value
+        val gen = queryGen.incrementAndGet()
+        queryJob?.cancel()
+
+        if (!asyncQueries) {
+            val result = engine.queryT9(
+                rawDigits = raw,
+                pinnedSyllables = pins,
+                limit = 120,
+                userFreq = userFreq,
+                fuzzyConfig = fuzzy,
+            )
+            applyT9Result(raw, result)
+            return
+        }
+
+        // Immediately reflect the new keystroke in the composing bar while decoding off-thread.
+        if (composing.value.isEmpty()) {
+            composing.value = raw
+        }
+        queryJob = scope.launch {
+            val result = engine.queryT9(
+                rawDigits = raw,
+                pinnedSyllables = pins,
+                limit = 120,
+                userFreq = userFreq,
+                fuzzyConfig = fuzzy,
+            )
+            if (queryGen.get() == gen && rawDigits.value == raw) {
+                applyT9Result(raw, result)
+            }
+        }
+    }
+
     private fun refresh26Key() {
         val q = composing.value
-        val list = if (q.isEmpty()) engine.commonCharacters() else engine.query(q, fuzzyConfig = fuzzyConfig.value)
-        candidates.value = list
-        t9Candidates.value = list.map { T9Candidate(word = it, pinyin = q, consumedDigits = q.length) }
+        val fuzzy = fuzzyConfig.value
+        val gen = queryGen.incrementAndGet()
+        queryJob?.cancel()
+
+        if (!asyncQueries) {
+            val list = if (q.isEmpty()) engine.commonCharacters() else engine.query(q, fuzzyConfig = fuzzy)
+            candidates.value = list
+            t9Candidates.value = list.map { T9Candidate(word = it, pinyin = q, consumedDigits = q.length) }
+            bestRawLatin.value = q
+            return
+        }
+
         bestRawLatin.value = q
+        queryJob = scope.launch {
+            val list = if (q.isEmpty()) engine.commonCharacters() else engine.query(q, fuzzyConfig = fuzzy)
+            if (queryGen.get() == gen && composing.value == q) {
+                candidates.value = list
+                t9Candidates.value = list.map { T9Candidate(word = it, pinyin = q, consumedDigits = q.length) }
+            }
+        }
     }
 
     /**
@@ -527,6 +585,24 @@ class PinyinInput internal constructor(
      */
     fun onSpace(scope: ImeController.UpdateImeStateScope, incognito: Boolean = false): Boolean {
         if (!active.value || !isComposing) return false
+        // If user taps Space within a millisecond of the last digit while async decode is in flight,
+        // resolve synchronously (~1 ms) so Space always commits the latest #1 Chinese candidate.
+        if (t9Mode.value && queryJob?.isActive == true && engine.isReady) {
+            val raw = rawDigits.value
+            if (raw.isNotEmpty()) {
+                queryGen.incrementAndGet()
+                queryJob?.cancel()
+                queryJob = null
+                val result = engine.queryT9(
+                    rawDigits = raw,
+                    pinnedSyllables = pinnedSyllables.value,
+                    limit = 120,
+                    userFreq = userFreq,
+                    fuzzyConfig = fuzzyConfig.value,
+                )
+                applyT9Result(raw, result)
+            }
+        }
         val top = t9Candidates.value.firstOrNull()
         if (top != null) {
             commitCandidate(top, scope, incognito)
