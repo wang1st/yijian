@@ -103,13 +103,21 @@ class ImeController(
     var t9Active = java.util.concurrent.atomic.AtomicBoolean(false)
         private set
 
+    private val _t9ActiveFlow = MutableStateFlow(false)
+    val t9ActiveFlow = _t9ActiveFlow
+
     private val storageRef = storageController
 
     /** Switches between the QWERTY layout and the 9-key T9 layout. */
     fun toggleT9Layout() {
-        val next = !t9Active.get()
-        t9Active.set(next)
-        val file = if (next) "keyboard/t9.xml" else "keyboard/qwertz.xml"
+        setT9Layout(!t9Active.get())
+    }
+
+    fun setT9Layout(enabled: Boolean) {
+        if (t9Active.get() == enabled) return
+        t9Active.set(enabled)
+        _t9ActiveFlow.value = enabled
+        val file = if (enabled) "keyboard/t9.xml" else "keyboard/qwertz.xml"
         scope.launch {
             loadFoundationKeyboard(this@ImeController, storageRef.activeStorage.value, file)
         }
@@ -303,6 +311,7 @@ class ImeController(
             info: FlorisEditorInfo,
         ) {
             translationManager.resetEditor()
+            pinyin.onEditorChanged()
             val newTouchLayerId: K3LayerId
             val keyVariation: KeyVariation
             when (info.inputAttributes.type) {
@@ -424,11 +433,22 @@ class ImeController(
         }
 
         override fun emitText(value: K3String) {
-            // Pinyin mode: Latin letters build a pinyin buffer instead of being committed, so
-            // the user can type Chinese mid-sentence without switching keyboards.
+            // Pinyin / T9 mode: intercept T9 digits, space-to-commit, and 26-key Latin letters.
             val text = value.toText()
-            if (text.length == 1 && pinyin.onLetter(text[0])) {
-                return
+            if (pinyin.active.value) {
+                if (text == " " && pinyin.onSpace(this, state.flags.isIncognitoMode)) {
+                    return
+                }
+                if (text.length == 1 && pinyin.t9Mode.value &&
+                    dev.patrickgold.florisboard.yijian.core.pinyin.T9KeyMap.isT9Digit(text[0]) &&
+                    pinyin.onT9Digit(text[0])
+                ) {
+                    return
+                }
+                if (text.length == 1 && pinyin.onLetter(text[0])) {
+                    return
+                }
+                pinyin.clearPredictions()
             }
             // S1: otherwise nothing is held back — text goes straight to the editor.
             translationManager.observeEmitText(value, this)
@@ -537,13 +557,17 @@ class ImeController(
                 // The touch model emits once on press (start recording) and once on release
                 // (stop + transcribe), which gives push-to-talk for free.
                 ImeActions.TogglePinyin -> {
-                    toggleT9Layout()
-                    pinyin.toggle()
-                    if (!pinyin.active.value) {
-                        // leaving pinyin mode: keep whatever was typed as text
+                    val enableChinese = !pinyin.active.value
+                    if (!enableChinese) {
+                        // leaving Chinese mode: keep whatever was typed as text
                         val raw = pinyin.rawInput()
+                        pinyin.setActive(false)
                         if (raw.isNotEmpty()) emitTextDirect(raw.asK3String())
-                        pinyin.clear()
+                        setT9Layout(false)
+                    } else {
+                        pinyin.t9Mode.value = true
+                        pinyin.setActive(true)
+                        setT9Layout(true)
                     }
                     reevaluateInputShiftState()
                 }
@@ -625,6 +649,8 @@ class ImeController(
         }
 
         override fun emitEnter() {
+            if (pinyin.onEnter(this)) return
+            pinyin.clearPredictions()
             val info = state.editor.info
             val action = info.imeOptions.action
             if (info.imeOptions.flagNoEnterAction || info.inputAttributes.flagTextMultiLine ||

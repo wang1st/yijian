@@ -1,0 +1,250 @@
+/*
+ * Copyright (C) 2026 The yijian Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dev.patrickgold.florisboard.yijian.core.pinyin
+
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldNotBeEmpty
+import io.kotest.matchers.collections.shouldNotContain
+import io.kotest.matchers.ints.shouldBeGreaterThan
+import io.kotest.matchers.longs.shouldBeLessThan
+import io.kotest.matchers.shouldBe
+import java.io.File
+import java.io.FileInputStream
+import kotlin.io.path.createTempDirectory
+
+class T9PinyinEngineTest : FunSpec({
+
+    fun locateDictFile(): File {
+        val candidates = listOf(
+            File("src/main/assets/pinyin_dict.txt"),
+            File("app/src/main/assets/pinyin_dict.txt"),
+        )
+        return candidates.first { it.exists() }
+    }
+
+    val engine by lazy {
+        PinyinEngine.fromStreamProvider { FileInputStream(locateDictFile()) }.apply { loadSync() }
+    }
+
+    context("T9KeyMap") {
+        test("maps standard 9-key digits and preserves apostrophe separators") {
+            T9KeyMap.pinyinToDigits("nihao") shouldBe "64426"
+            T9KeyMap.pinyinToDigits("ni'hao") shouldBe "64426"
+            T9KeyMap.pinyinToDigits("zhongguo") shouldBe "94664486"
+            T9KeyMap.syllablePinyinToDigitsWithSep("ni'hao") shouldBe "64'426"
+            T9KeyMap.matchesDigits("nihao", "64426") shouldBe true
+            T9KeyMap.matchesDigits("mihao", "64426") shouldBe true
+            T9KeyMap.matchesDigits("aihao", "64426") shouldBe false
+        }
+    }
+
+    context("PinyinEngine T9 exact, prefix, and jianpin decoding") {
+        test("decodes common everyday words as top #1 candidate") {
+            engine.queryT9("64426").candidates.first().word shouldBe "你好"
+            engine.queryT9("94664486").candidates.first().word shouldBe "中国"
+            engine.queryT9("96636").candidates.first().word shouldBe "我们"
+            engine.queryT9("5468426").candidates.first().word shouldBe "今天"
+            engine.queryT9("743663").candidates.first().word shouldBe "什么"
+            engine.queryT9("368226").candidates.first().word shouldBe "豆包"
+            engine.queryT9("768468").candidates.first().word shouldBe "搜狗"
+            engine.queryT9("7487832").candidates.first().word shouldBe "输入法"
+            engine.queryT9(T9KeyMap.pinyinToDigits("weixin")).candidates.first().word shouldBe "微信"
+            engine.queryT9(T9KeyMap.pinyinToDigits("zhifubao")).candidates.first().word shouldBe "支付宝"
+            engine.queryT9(T9KeyMap.pinyinToDigits("yanzhengma")).candidates.first().word shouldBe "验证码"
+            engine.queryT9(T9KeyMap.pinyinToDigits("jiugongge")).candidates.first().word shouldBe "九宫格"
+            engine.queryT9(T9KeyMap.pinyinToDigits("meiwenti")).candidates.first().word shouldBe "没问题"
+        }
+
+        test("decodes prefix input before the last syllable is finished") {
+            val zhongg = engine.queryT9("946644").candidates.map { it.word }
+            zhongg.take(10) shouldContain "中国"
+
+            val niha = engine.queryT9("6442").candidates.map { it.word }
+            niha.take(10) shouldContain "你好"
+
+            val zhon = engine.queryT9("9466").candidates.map { it.word }
+            zhon.take(10) shouldContain "中"
+        }
+
+        test("decodes jianpin (initials) alongside exact single characters") {
+            val res94 = engine.queryT9("94").candidates.map { it.word }
+            res94.take(10) shouldContain "一"
+            res94.take(10) shouldContain "一个"
+            res94.take(10) shouldContain "中国"
+
+            val res96 = engine.queryT9("96").candidates.map { it.word }
+            res96.take(5) shouldContain "我"
+            res96.take(5) shouldContain "我们"
+
+            val res773 = engine.queryT9("773").candidates.map { it.word }
+            res773 shouldContain "输入法"
+        }
+
+        test("respects explicit apostrophe separator from the 1/分词 key") {
+            // 9426 without separator prefers single-syllable xiao/xian ("小", "先")
+            val withoutSep = engine.queryT9("9426").candidates.map { it.word }
+            withoutSep.take(5) shouldContain "小"
+
+            // 94'26 with explicit separator rejects single-syllable xiao/xian and ranks 西安
+            val withSep = engine.queryT9("94'26").candidates.map { it.word }
+            withSep.take(5) shouldContain "西安"
+            withSep.take(10) shouldNotContain "小"
+            withSep.take(10) shouldNotContain "先"
+        }
+
+        test("computes ranked leading syllables and filters candidates when pinned") {
+            val initial = engine.queryT9("64426")
+            initial.leadingSyllables.first() shouldBe "ni"
+            initial.leadingSyllables shouldContain "mi"
+
+            val pinnedMi = engine.queryT9("64426", pinnedSyllables = listOf("mi"))
+            val words = pinnedMi.candidates.map { it.word }
+            words shouldNotContain "你好"
+            words.take(5) shouldContain "密告"
+            pinnedMi.leadingSyllables shouldContain "gao"
+            pinnedMi.leadingSyllables shouldContain "hao"
+        }
+
+        test("handles incomplete prefix pins like 'm' by expanding to 'mi'") {
+            val pinnedM = engine.queryT9("64426", pinnedSyllables = listOf("m"))
+            pinnedM.candidates.map { it.word } shouldNotContain "你好"
+            pinnedM.leadingSyllables shouldContain "mi"
+        }
+
+        test("decodes full multi-word sentences via Viterbi beam search") {
+            // wo jin tian tian qi hen hao -> 我今天天气很好
+            val sentenceDigits = T9KeyMap.pinyinToDigits("wojintiantianqihenhao")
+            val res = engine.queryT9(sentenceDigits)
+            res.candidates.first().word shouldBe "我今天天气很好"
+            res.candidates.first().consumedDigits shouldBe sentenceDigits.length
+
+            // ni hao zhong guo -> 你好中国
+            val helloChina = engine.queryT9("6442694664486")
+            helloChina.candidates.first().word shouldBe "你好中国"
+            // Progressive partial candidate "你好" (5 digits) is also offered
+            helloChina.candidates.any { it.word == "你好" && it.consumedDigits == 5 } shouldBe true
+        }
+
+        test("preserves 26-key full pinyin lookup") {
+            val res = engine.query("nihao")
+            res.take(5) shouldContain "你好"
+            engine.query("zhongguo").take(5) shouldContain "中国"
+        }
+
+        test("predicts contextual next words offline") {
+            val afterNi = engine.predictNext("你").map { it.word }
+            afterNi.shouldNotBeEmpty()
+            afterNi shouldContain "好"
+
+            val afterJintian = engine.predictNext("今天").map { it.word }
+            afterJintian.shouldNotBeEmpty()
+        }
+
+        test("completes long sentence T9 queries within interactive latency budget") {
+            // Warm up once
+            engine.queryT9("64426")
+            val digits = T9KeyMap.pinyinToDigits("wojintiantianqihenhao")
+            val startNs = System.nanoTime()
+            val result = engine.queryT9(digits)
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            result.candidates.shouldNotBeEmpty()
+            elapsedMs shouldBeLessThan 250L
+        }
+    }
+
+    context("PinyinInput state machine and UserWordFrequency learning") {
+        test("progressive selection commits first phrase and retains remaining digits") {
+            val freq = UserWordFrequency(storageFile = null)
+            val input = PinyinInput(engine, freq)
+            input.setActive(true)
+            for (d in "6442694664486") {
+                input.onT9Digit(d) shouldBe true
+            }
+
+            val partial = input.t9Candidates.value.first { it.word == "你好" && it.consumedDigits == 5 }
+            val committed1 = input.applyCandidateSelection(partial, incognito = false)
+            committed1 shouldBe "你好"
+            input.rawDigits.value shouldBe "94664486"
+            input.t9Candidates.value.first().word shouldBe "中国"
+
+            val rest = input.t9Candidates.value.first()
+            val committed2 = input.applyCandidateSelection(rest, incognito = false)
+            committed2 shouldBe "中国"
+            input.rawDigits.value shouldBe ""
+            input.predictions.value.shouldNotBeEmpty()
+
+            // Learned compound phrase "你好中国" should now exist in UserWordFrequency
+            freq.learnedPhrasesFor("6442694664486").any { it.word == "你好中国" } shouldBe true
+        }
+
+        test("user frequency boosts picked homophones and persists to disk, respecting incognito") {
+            val tempDir = createTempDirectory("yijian-t9-test").toFile()
+            try {
+                val storeFile = File(tempDir, "user_freq.tsv")
+                val freq = UserWordFrequency(storeFile)
+                val input = PinyinInput(engine, freq)
+                input.setActive(true)
+
+                // Incognito selection must not record frequency
+                for (d in "64426") input.onT9Digit(d)
+                val migao = input.t9Candidates.value.first { it.word == "米糕" }
+                input.applyCandidateSelection(migao, incognito = true)
+                freq.boostFor("米糕") shouldBe 0
+
+                // Normal selections boost "米糕" above "你好"
+                repeat(3) {
+                    for (d in "64426") input.onT9Digit(d)
+                    val target = input.t9Candidates.value.first { it.word == "米糕" }
+                    input.applyCandidateSelection(target, incognito = false)
+                }
+                freq.boostFor("米糕") shouldBeGreaterThan 0
+                freq.flushSync()
+
+                // Reload from disk and verify persistence
+                val reloaded = UserWordFrequency(storeFile)
+                val afterReload = engine.queryT9("64426", userFreq = reloaded)
+                afterReload.candidates.first().word shouldBe "米糕"
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+
+        test("backspace unpins full-span pinned syllable before deleting digits") {
+            val input = PinyinInput(engine, UserWordFrequency(null))
+            input.setActive(true)
+            input.onT9Digit('6')
+            input.onT9Digit('4')
+            input.onPinSyllable("mi")
+            input.pinnedSyllables.value shouldBe listOf("mi")
+
+            // First backspace unpins "mi" while keeping "64"
+            input.onBackspace() shouldBe true
+            input.pinnedSyllables.value shouldBe emptyList()
+            input.rawDigits.value shouldBe "64"
+
+            // Next backspace deletes '4'
+            input.onBackspace() shouldBe true
+            input.rawDigits.value shouldBe "6"
+
+            // Final backspace clears buffer
+            input.onBackspace() shouldBe true
+            input.rawDigits.value shouldBe ""
+            input.onBackspace() shouldBe false
+        }
+    }
+})

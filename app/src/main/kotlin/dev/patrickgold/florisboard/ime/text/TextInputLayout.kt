@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
+import dev.patrickgold.florisboard.ime.keyboard3.ImeLayerIds
 import dev.patrickgold.florisboard.ime.keyboard3.LocalImeController
 import dev.patrickgold.florisboard.ime.keyboard3.ui.ImeKeyboardBox
 import dev.patrickgold.florisboard.ime.smartbar.IncognitoDisplayMode
@@ -37,6 +38,7 @@ import dev.patrickgold.florisboard.ime.smartbar.InlineSuggestionsStyleCache
 import dev.patrickgold.florisboard.ime.smartbar.Smartbar
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickActionsOverflowPanel
 import dev.patrickgold.florisboard.ime.theme.FlorisImeUi
+import dev.patrickgold.florisboard.yijian.core.pinyin.T9KeyboardView
 import dev.patrickgold.florisboard.yijian.core.translate.TranslationPanel
 import dev.patrickgold.jetpref.datastore.model.collectAsState
 import org.florisboard.lib.snygg.ui.SnyggIcon
@@ -49,12 +51,19 @@ fun TextInputLayout(
     val imeController = LocalImeController.current
 
     val imeState by imeController.activeState.collectAsState()
+    val t9Active by imeController.t9ActiveFlow.collectAsState()
+    val touchLayerId by remember {
+        derivedStateOf { imeState.touchLayerId }
+    }
     val isActionsOverflowVisible by remember {
         derivedStateOf { imeState.flags.isActionsOverflowVisible }
     }
     val isIncognitoMode by remember {
         derivedStateOf { imeState.flags.isIncognitoMode }
     }
+    val showT9Keyboard = t9Active &&
+        touchLayerId != ImeLayerIds.Numpad &&
+        touchLayerId != ImeLayerIds.Telpad
 
     InlineSuggestionsStyleCache()
 
@@ -81,7 +90,11 @@ fun TextInputLayout(
                         painter = painterResource(R.drawable.ic_incognito),
                     )
                 }
-                ImeKeyboardBox()
+                if (showT9Keyboard) {
+                    T9KeyboardView()
+                } else {
+                    ImeKeyboardBox()
+                }
             }
         }
     }

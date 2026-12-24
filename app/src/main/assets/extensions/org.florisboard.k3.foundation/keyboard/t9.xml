@@ -1,40 +1,55 @@
-<keyboard3 xmlns="https://schemas.unicode.org/cldr/45/keyboard3" conformsTo="45" locale="en">
-    <info author="yijian" name="T9" layout="T9" indicator="中" />
+<keyboard3 xmlns="https://schemas.unicode.org/cldr/45/keyboard3" conformsTo="45" locale="zh-Hans">
+    <info author="yijian" name="Chinese T9" layout="T9" indicator="中" />
     <displays>
-        <display keyId="t9-2" display="2&#10;ABC" />
-        <display keyId="t9-3" display="3&#10;DEF" />
-        <display keyId="t9-4" display="4&#10;GHI" />
-        <display keyId="t9-5" display="5&#10;JKL" />
-        <display keyId="t9-6" display="6&#10;MNO" />
-        <display keyId="t9-7" display="7&#10;PQRS" />
-        <display keyId="t9-8" display="8&#10;TUV" />
-        <display keyId="t9-9" display="9&#10;WXYZ" />
-        <display keyId="t9-at" display="@#" />
-        <display keyId="t9-back" display="中英" />
+        <display keyId="t9-comma" display="，" />
+        <display keyId="t9-period" display="。" />
+        <display keyId="t9-question" display="？" />
+        <display keyId="t9-1" display="1 分词" />
+        <display keyId="t9-2" display="2 ABC" />
+        <display keyId="t9-3" display="3 DEF" />
+        <display keyId="t9-4" display="4 GHI" />
+        <display keyId="t9-5" display="5 JKL" />
+        <display keyId="t9-6" display="6 MNO" />
+        <display keyId="t9-7" display="7 PQRS" />
+        <display keyId="t9-8" display="8 TUV" />
+        <display keyId="t9-9" display="9 WXYZ" />
+        <display keyId="t9-sym" display="符" />
+        <display keyId="t9-num" display="123" />
+        <display keyId="t9-space" display="空格" />
+        <display keyId="t9-back" display="中/英" />
+        <display keyId="t9-enter" display="@fl:icon/enter" />
     </displays>
 
     <keys>
-        <key id="t9-2" output="abc" />
-        <key id="t9-3" output="def" />
-        <key id="t9-4" output="ghi" />
-        <key id="t9-5" output="jkl" />
-        <key id="t9-6" output="mno" />
-        <key id="t9-7" output="pqrs" />
-        <key id="t9-8" output="tuv" />
-        <key id="t9-9" output="wxyz" />
-        <key id="t9-space" output=" " stretch="true" />
-        <key id="t9-bksp" output="@k3:action/backspace" />
-        <key id="t9-at" output="@#" />
-        <key id="t9-back" output="@fl:action/toggle_pinyin" />
+        <key id="t9-comma" output="，" width="1.6" />
+        <key id="t9-period" output="。" width="1.6" />
+        <key id="t9-question" output="？" width="1.6" />
+        <key id="t9-1" output="'" width="2.26" />
+        <key id="t9-2" output="2" width="2.27" />
+        <key id="t9-3" output="3" width="2.27" />
+        <key id="t9-4" output="4" width="2.26" />
+        <key id="t9-5" output="5" width="2.27" />
+        <key id="t9-6" output="6" width="2.27" />
+        <key id="t9-7" output="7" width="2.26" />
+        <key id="t9-8" output="8" width="2.27" />
+        <key id="t9-9" output="9" width="2.27" />
+        <key id="t9-bksp" output="@k3:action/backspace" width="1.6" />
+        <key id="t9-clear" output="。" width="1.6" />
+        <key id="t9-excl" output="！" width="1.6" />
+        <key id="t9-sym" output="，" width="1.6" />
+        <key id="t9-num" layerId="numpad" width="1.6" />
+        <key id="t9-space" output=" " width="3.6" />
+        <key id="t9-back" output="@fl:action/toggle_pinyin" width="1.6" />
+        <key id="t9-enter" output="@k3:action/enter" width="1.6" />
     </keys>
 
     <layers formId="touch" minDeviceWidth="1">
         <import path="flex://org.florisboard.k3.foundation/layers-touch.xml" />
         <layer id="base">
-            <row keys="t9-at t9-2 t9-3 t9-bksp" />
-            <row keys="t9-4 t9-5 t9-6" />
-            <row keys="t9-7 t9-8 t9-9" />
-            <row keys="t9-back t9-space" />
+            <row keys="t9-comma t9-1 t9-2 t9-3 t9-bksp" />
+            <row keys="t9-period t9-4 t9-5 t9-6 t9-clear" />
+            <row keys="t9-question t9-7 t9-8 t9-9 t9-excl" />
+            <row keys="t9-sym t9-num t9-space t9-back t9-enter" />
         </layer>
     </layers>
 </keyboard3>

@@ -45,7 +45,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +52,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import dev.patrickgold.florisboard.R
@@ -63,10 +61,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.heading
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.Icon
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.patrickgold.florisboard.ime.keyboard3.LocalImeController
 import dev.patrickgold.florisboard.ime.nlp.SuggestionCandidate
+import dev.patrickgold.florisboard.yijian.core.pinyin.T9Candidate
+import dev.patrickgold.florisboard.yijian.core.pinyin.T9SubMode
 import org.k3lp.lib.text.asK3String
 
 /** Minimum Android touch target. */
@@ -91,10 +100,15 @@ private fun errorColor(): Color = if (isSystemInDarkTheme()) Color(0xFFF2B8B5) e
 fun TranslationPanel() {
     val imeController = LocalImeController.current
 
+    val imeState by imeController.activeState.collectAsState()
     val preedit by imeController.translationPreedit.collectAsState()
     val undoable by imeController.translationUndoable.collectAsState()
     val pinyinComposing by imeController.pinyin.composing.collectAsState()
-    val pinyinCandidates by imeController.pinyin.candidates.collectAsState()
+    val pinyinRawDigits by imeController.pinyin.rawDigits.collectAsState()
+    val pinyinPinned by imeController.pinyin.pinnedSyllables.collectAsState()
+    val pinyinT9Candidates by imeController.pinyin.t9Candidates.collectAsState()
+    val pinyinPredictions by imeController.pinyin.predictions.collectAsState()
+    val pinyinSubMode by imeController.pinyin.subMode.collectAsState()
     val pinyinActive by imeController.pinyin.active.collectAsState()
     val status by imeController.translationStatus.collectAsState()
     val error by imeController.translationError.collectAsState()
@@ -107,8 +121,11 @@ fun TranslationPanel() {
     val lastLesson by imeController.lastEnglishLesson.collectAsState()
     val candidates by imeController.translationCandidates.collectAsState()
 
-    // Pinyin mode takes over the panel: it is what the user is actively typing right now.
-    val showPinyin = pinyinActive && (pinyinCandidates.isNotEmpty() || pinyinComposing.isNotEmpty())
+    val isIncognito = imeState.flags.isIncognitoMode
+    val hasPinyinContent = pinyinComposing.isNotEmpty() || pinyinT9Candidates.isNotEmpty() || pinyinPredictions.isNotEmpty()
+    // Pinyin mode takes over the panel while actively composing or showing predictions,
+    // yielding to voice recording / transcription when the user holds spacebar to speak.
+    val showPinyin = pinyinActive && !recording && !voiceBusy && hasPinyinContent
     val hasError = status == TranslationManager.Status.ERROR && error != null
     val translating = status == TranslationManager.Status.TRANSLATING
     val showMain = !(candidates.isEmpty() && preedit.isEmpty() && voiceMsg == null && !recording &&
@@ -124,18 +141,33 @@ fun TranslationPanel() {
         if (showPinyin) {
             PinyinPanel(
                 composing = pinyinComposing,
-                candidates = pinyinCandidates,
-                onPick = { word ->
+                rawDigits = pinyinRawDigits,
+                pinnedSyllables = pinyinPinned,
+                candidates = pinyinT9Candidates,
+                predictions = pinyinPredictions,
+                isExpanded = pinyinSubMode == T9SubMode.CANDIDATES_EXPANDED,
+                onPick = { cand ->
                     imeController.updateStateBlocking {
-                        imeController.pinyin.commit(word, this)
+                        imeController.pinyin.commitCandidate(cand, this, isIncognito)
                     }
                 },
-                onRaw = {
+                onUnpinFrom = { idx ->
+                    imeController.pinyin.onUnpinFrom(idx)
+                },
+                onRawLatin = {
                     imeController.updateStateBlocking {
                         val raw = imeController.pinyin.rawInput()
                         imeController.pinyin.clear()
                         if (raw.isNotEmpty()) emitTextDirect(raw.asK3String())
                     }
+                },
+                onRawDigits = {
+                    imeController.updateStateBlocking {
+                        imeController.pinyin.commitRawDigits(this)
+                    }
+                },
+                onToggleExpand = {
+                    imeController.pinyin.toggleExpandedCandidates()
                 },
             )
         } else {
@@ -645,15 +677,33 @@ private fun UndoRow(onSurface: androidx.compose.ui.graphics.Color, onUndo: () ->
     }
 }
 
-/** Horizontal candidate strip for pinyin input, plus the composed pinyin above it. */
+/**
+ * Doubao / Sogou-style composing & candidate strip for Chinese 9-key (T9) and 26-key pinyin.
+ *
+ * Shows:
+ * - Pinned syllable chips (tap to unpin) + segmented composing pinyin + raw digits / Latin chips
+ * - Smooth LazyRow candidate strip (highlighting #1 spacebar pick) or next-word predictions (联想)
+ * - Right-edge expand (`∨`) / collapse (`∧`) button for the full-height multi-column picker
+ */
 @Composable
 private fun PinyinPanel(
     composing: String,
-    candidates: List<String>,
-    onPick: (String) -> Unit,
-    onRaw: () -> Unit,
+    rawDigits: String,
+    pinnedSyllables: List<String>,
+    candidates: List<T9Candidate>,
+    predictions: List<T9Candidate>,
+    isExpanded: Boolean,
+    onPick: (T9Candidate) -> Unit,
+    onUnpinFrom: (Int) -> Unit,
+    onRawLatin: () -> Unit,
+    onRawDigits: () -> Unit,
+    onToggleExpand: () -> Unit,
 ) {
     val onSurface = LocalContentColor.current
+    val isComposing = composing.isNotEmpty() || rawDigits.isNotEmpty()
+    val pureDigits = remember(rawDigits) { rawDigits.filter { it in '2'..'9' } }
+    val activeList = if (isComposing) candidates else predictions
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -662,94 +712,163 @@ private fun PinyinPanel(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(3.dp)
-                .background(onSurface.copy(alpha = 0.18f)),
+                .height(2.dp)
+                .background(onSurface.copy(alpha = 0.14f)),
         )
-        // The pinyin the user typed, so the composition is visible
-        if (composing.isNotEmpty()) {
+
+        // Composing bar: pinned syllable chips + segmented pinyin preview + raw digit / English options
+        if (isComposing) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 40.dp)
-                    .clickable(onClick = onRaw)
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .heightIn(min = 34.dp)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = composing,
-                    color = onSurface.copy(alpha = 0.75f),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 15.sp,
-                    modifier = Modifier.weight(1f, fill = true),
-                )
-                Text(
-                    text = stringResource(R.string.yijian__use_english),
-                    color = onSurface.copy(alpha = 0.45f),
-                    fontSize = 12.sp,
-                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    pinnedSyllables.forEachIndexed { idx, pin ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(onSurface.copy(alpha = 0.16f))
+                                .clickable { onUnpinFrom(idx) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "$pin ×",
+                                color = onSurface,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                    Text(
+                        text = composing.ifEmpty { rawDigits },
+                        color = onSurface.copy(alpha = 0.85f),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onRawLatin)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+
+                if (pureDigits.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(onSurface.copy(alpha = 0.08f))
+                            .clickable(onClick = onRawDigits)
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = if (pureDigits.length <= 8) pureDigits else "${pureDigits.take(6)}…",
+                            color = onSurface.copy(alpha = 0.65f),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(onSurface.copy(alpha = 0.08f))
+                        .clickable(onClick = onRawLatin)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.yijian__use_english),
+                        color = onSurface.copy(alpha = 0.65f),
+                        fontSize = 12.sp,
+                    )
+                }
             }
             Divider(onSurface)
         }
-        // A persistent mode line: in pinyin mode the keyboard types Chinese, which the user must
-        // be able to see at a glance.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .heightIn(min = 12.dp)
-                    .clip(RoundedCornerShape(1.5.dp))
-                    .background(onSurface.copy(alpha = 0.35f)),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = stringResource(R.string.yijian__chinese_input),
-                color = onSurface.copy(alpha = 0.6f),
-                fontSize = 11.sp,
-            )
-        }
-        Divider(onSurface)
-        // Candidates, horizontally scrollable; a fade at the right edge signals that
-        // more candidates exist off-screen.
-        val pinyinScroll = rememberScrollState()
-        val canScrollForward by remember { derivedStateOf { pinyinScroll.canScrollForward } }
-        Box(modifier = Modifier.fillMaxWidth()) {
+
+        // Candidate strip (LazyRow) + Expand/Collapse grid button
+        if (activeList.isNotEmpty()) {
+            val listState = rememberLazyListState()
+            LaunchedEffect(composing, rawDigits, predictions) {
+                listState.scrollToItem(0)
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(pinyinScroll)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .height(44.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                candidates.forEach { word ->
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onPick(word) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(text = word, color = onSurface, fontSize = 18.sp)
+                if (!isComposing) {
+                    Text(
+                        text = "联想",
+                        color = onSurface.copy(alpha = 0.45f),
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                    )
+                }
+
+                LazyRow(
+                    state = listState,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    itemsIndexed(activeList) { index, cand ->
+                        val isPrimary = isComposing && index == 0
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (isPrimary) onSurface.copy(alpha = 0.11f) else Color.Transparent,
+                                )
+                                .clickable { onPick(cand) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = cand.word,
+                                color = onSurface,
+                                fontSize = 18.sp,
+                                fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
-            }
-            if (canScrollForward) {
+
+                // Vertical divider + Expand / Collapse candidate grid button (∨ / ∧)
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(28.dp)
-                        .height(48.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color.Transparent, onSurface.copy(alpha = 0.06f))
-                            )
-                        ),
+                        .width(1.dp)
+                        .height(22.dp)
+                        .background(onSurface.copy(alpha = 0.14f)),
                 )
+                Box(
+                    modifier = Modifier
+                        .size(width = 44.dp, height = 44.dp)
+                        .clickable(onClick = onToggleExpand),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        contentDescription = if (isExpanded) "收起候选" else "展开更多候选",
+                        tint = onSurface.copy(alpha = 0.78f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
     }
