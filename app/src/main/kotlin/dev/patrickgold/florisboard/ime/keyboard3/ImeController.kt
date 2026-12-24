@@ -244,6 +244,40 @@ class ImeController(
             }
         }
 
+        combine(
+            listOf(
+                prefs.pinyin.fuzzyEnabled.asFlow(),
+                prefs.pinyin.fuzzyZZh.asFlow(),
+                prefs.pinyin.fuzzyCCh.asFlow(),
+                prefs.pinyin.fuzzySSh.asFlow(),
+                prefs.pinyin.fuzzyNL.asFlow(),
+                prefs.pinyin.fuzzyFH.asFlow(),
+                prefs.pinyin.fuzzyLR.asFlow(),
+                prefs.pinyin.fuzzyAnAng.asFlow(),
+                prefs.pinyin.fuzzyEnEng.asFlow(),
+                prefs.pinyin.fuzzyInIng.asFlow(),
+                prefs.pinyin.fuzzyIanIang.asFlow(),
+                prefs.pinyin.fuzzyUanUang.asFlow(),
+            )
+        ) { vals ->
+            dev.patrickgold.florisboard.yijian.core.pinyin.FuzzyPinyinConfig(
+                enabled = vals[0],
+                zZh = vals[1],
+                cCh = vals[2],
+                sSh = vals[3],
+                nL = vals[4],
+                fH = vals[5],
+                lR = vals[6],
+                anAng = vals[7],
+                enEng = vals[8],
+                inIng = vals[9],
+                ianIang = vals[10],
+                uanUang = vals[11],
+            )
+        }.collectIn(scope) { config ->
+            pinyin.updateFuzzyConfig(config)
+        }
+
         // TODO proper stateful compilation
         scope.launch {
             loadFoundationKeyboard(this@ImeController, storageController.activeStorage.value)

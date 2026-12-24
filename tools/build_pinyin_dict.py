@@ -1,183 +1,148 @@
 #!/usr/bin/env python3
-"""Build the compact pinyin dictionary shipped in the IME.
+"""Build the expanded modern Chinese pinyin dictionary shipped in the IME.
 
 Source data:
-  - pinyin.txt : per-character pinyin (mozillazg/pinyin-data, MIT)
-  - dict.txt   : jieba word list with frequencies (MIT)
+  - rime_8105.yaml : 《通用规范汉字表》8105 chars + 25B-corpus freq (iDvel/rime-ice, GPL-3.0)
+  - rime_base.yaml : ~543k modern Chinese words with calibrated freq (iDvel/rime-ice, GPL-3.0)
+  - pinyin.txt     : fallback per-character readings for rare CJK chars (mozillazg/pinyin-data, MIT)
 
-Output format (assets/pinyin_dict.txt), one entry per line:
-    <full_pinyin>,<initials>,<word>,<freq>
-  e.g.  gan'ga,gg,尴尬,120
+Output format (app/src/main/assets/pinyin_dict.txt), one entry per line:
+    <syllable_pinyin>,<initials>,<word>,<freq>
+  e.g.  ni'hao,nh,你好,332885
 
-Only words made of characters present in the pinyin table are kept, and the list
-is trimmed to the most frequent entries to keep the APK small while keeping common
-phrases instant.
+Single-line apostrophe format avoids duplicating compact lines, doubling vocabulary capacity
+within the same asset footprint while PinyinEngine indexes both compact and apostrophe forms
+in a single pass.
 """
+import os
 import re
 import sys
-from collections import defaultdict
 
+RIME_8105 = '/tmp/rime_8105.yaml'
+RIME_BASE = '/tmp/rime_base.yaml'
+RIME_EXT = '/tmp/rime_ext.yaml'
 PINYIN_FILE = '/tmp/pinyin.txt'
-DICT_FILE = '/tmp/dict.txt'
-PHRASE_FILE = '/tmp/ppd.txt'          # mozillazg/phrase-pinyin-data large: 413k modern words
-OUT = '/var/minis/workspace/yijian/app/src/main/assets/pinyin_dict.txt'
-MAX_WORDS = 250_000          # jieba + phrase corpus, trimmed to keep the APK reasonable
-MIN_FREQ = 2
-NEW_WORD_FREQ = 1            # phrase corpus has no frequencies; keep them below jieba words
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                   'app/src/main/assets/pinyin_dict.txt')
 
-# ---- per-character pinyin -------------------------------------------------
-char_pinyin = {}
-num_re = re.compile(r'^U\+([0-9A-Fa-f]+):\s*([^#]+)')
-with open(PINYIN_FILE, encoding='utf-8') as f:
-    for line in f:
-        if line.startswith('#'):
-            continue
-        m = num_re.match(line)
-        if not m:
-            continue
-        cp = int(m.group(1), 16)
-        readings = [r.strip() for r in m.group(2).split(',') if r.strip()]
-        # prefer the first reading; strip tones
-        if not readings:
-            continue
-        def strip_tone(s):
-            table = str.maketrans('āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜüńňǹḿ',
-                                  'aaaaeeeeiiiioooouuuuvvvvvnnnm')
-            s = s.translate(table)
-            # remove trailing tone digit / colon form
-            s = re.sub(r'\d$', '', s)
-            s = s.replace('u:', 'v')
-            return s.lower()
-        readings = [strip_tone(r) for r in readings]
-        readings = [r for r in readings if re.fullmatch(r'[a-z]+', r)]
-        if readings:
-            char_pinyin[chr(cp)] = readings
+MAX_MULTI_WORDS = 560_000
+SINGLE_CHAR_DIVISOR = 25
+MULTI_FREQ_CAP = 2_000_000
 
-print(f'characters with pinyin: {len(char_pinyin)}', file=sys.stderr)
+TONE_TABLE = str.maketrans(
+    'āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜüńňǹḿ',
+    'aaaaeeeeiiiioooouuuuvvvvvnnnm',
+)
+SYL_RE = re.compile(r'^[a-z]+$')
 
 
-def word_pinyin(word):
-    """Returns a list of (full, initials) pairs - one per pronunciation combo."""
-    combos = [[]]  # each element: list of (full_part, initial_part)
-    for ch in word:
-        if ch.isascii() and ch.isalnum():
-            for combo in combos:
-                combo.append((ch.lower(), ch.lower()))
-            continue
-        rs = char_pinyin.get(ch)
-        if not rs:
-            return []
-        new_combos = []
-        for combo in combos:
-            for r in rs:
-                new_combos.append(combo + [(r, r[0])])
-        combos = new_combos
-    return [("'".join(f for f, _ in combo), ''.join(i for _, i in combo)) for combo in combos]
+def clean_syllable(s: str) -> str:
+    s = s.translate(TONE_TABLE)
+    s = re.sub(r'\d$', '', s).replace('u:', 'v').lower()
+    return s
 
 
-# ---- build dictionary -----------------------------------------------------
-entries = []
-seen = set()
-with open(DICT_FILE, encoding='utf-8') as f:
-    for line in f:
-        parts = line.split()
-        if len(parts) < 2:
-            continue
-        word, freq = parts[0], parts[1]
-        # only pure CJK words, 1-6 chars
-        if not (1 <= len(word) <= 6):
-            continue
-        if not all('\u4e00' <= c <= '\u9fff' for c in word):
-            continue
-        try:
-            fq = int(freq)
-        except ValueError:
-            continue
-        if fq < MIN_FREQ:
-            continue
-        pys = word_pinyin(word)
-        if not pys:
-            continue
-        if word in seen:
-            continue
-        seen.add(word)
-        # Primary reading keeps full frequency; other readings (polyphones /
-        # tone variants) are demoted so they rank after common candidates but
-        # stay reachable (e.g. typing "hang" must still offer 行).
-        primary = pys[0]
-        entries.append((word, primary[0], primary[1], fq))
-        for py in pys[1:]:
-            if py == primary:
+def is_cjk_word(word: str) -> bool:
+    return all('\u4e00' <= c <= '\u9fff' for c in word)
+
+
+def parse_rime_yaml(path: str):
+    in_body = False
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            s = line.strip()
+            if s == '...':
+                in_body = True
                 continue
-            entries.append((word, py[0], py[1], max(1, fq // 10)))
+            if not in_body or not s or s.startswith('#'):
+                continue
+            parts = s.split('\t')
+            if len(parts) < 2:
+                continue
+            word = parts[0].strip()
+            raw_py = parts[1].strip()
+            freq = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 1
+            syls = [clean_syllable(x) for x in raw_py.split()]
+            if not syls or len(syls) != len(word):
+                continue
+            if not all(SYL_RE.match(x) for x in syls):
+                continue
+            yield word, "'".join(syls), ''.join(x[0] for x in syls), freq
 
-# ---- merge the phrase corpus (modern words like 益生菌 that jieba lacks) ---------
-phrase_re = re.compile(r'^([^:#\s]+):\s*([^#]+)')
-with open(PHRASE_FILE, encoding='utf-8') as f:
-    for line in f:
-        if line.startswith('#') or not line.strip():
+
+# 1. Single characters from rime-ice 8105 (normalized to align with multi-char weights)
+single_entries = {}
+for word, py, ini, freq in parse_rime_yaml(RIME_8105):
+    if len(word) != 1 or not is_cjk_word(word):
+        continue
+    # Demote dialect reading "zhei" for 这 slightly below standard "zhe"
+    adj = max(1, freq // SINGLE_CHAR_DIVISOR)
+    if word == '这' and py == 'zhei':
+        adj = max(1, adj // 20)
+    key = (py, word)
+    single_entries[key] = max(single_entries.get(key, 0), adj)
+
+seen_single_chars = {w for (_, w) in single_entries}
+
+# 2. Fallback rare CJK single characters from mozillazg/pinyin-data
+if os.path.exists(PINYIN_FILE):
+    num_re = re.compile(r'^U\+([0-9A-Fa-f]+):\s*([^#]+)')
+    with open(PINYIN_FILE, encoding='utf-8') as f:
+        for line in f:
+            if line.startswith('#'):
+                continue
+            m = num_re.match(line)
+            if not m:
+                continue
+            ch = chr(int(m.group(1), 16))
+            if not is_cjk_word(ch) or ch in seen_single_chars:
+                continue
+            readings = [clean_syllable(r.strip()) for r in m.group(2).split(',') if r.strip()]
+            readings = [r for r in readings if SYL_RE.match(r)]
+            if readings:
+                single_entries[(readings[0], ch)] = 1
+                seen_single_chars.add(ch)
+
+# 3. Multi-character modern words from rime-ice base (2..8 chars)
+multi_entries = {}
+for word, py, ini, freq in parse_rime_yaml(RIME_BASE):
+    if not (2 <= len(word) <= 8) or not is_cjk_word(word):
+        continue
+    adj = min(max(1, freq), MULTI_FREQ_CAP)
+    key = (py, word)
+    if adj > multi_entries.get(key, 0):
+        multi_entries[key] = adj
+
+# 4. Supplement with 3..6 char phrases from rime-ice ext (up to cap)
+if os.path.exists(RIME_EXT) and len(multi_entries) < MAX_MULTI_WORDS:
+    for word, py, ini, freq in parse_rime_yaml(RIME_EXT):
+        if not (3 <= len(word) <= 6) or not is_cjk_word(word):
             continue
-        m = phrase_re.match(line)
-        if not m:
-            continue
-        word, reading = m.group(1), m.group(2).strip()
-        if not (1 <= len(word) <= 6):
-            continue
-        if not all('\u4e00' <= c <= '\u9fff' for c in word):
-            continue
-        if word in seen:
-            continue
-        # reading is tone-marked and space separated: yì shēng jūn
-        syls = []
-        for syl in reading.split():
-            syl = syl.translate(str.maketrans(
-                'āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜüńňǹḿ',
-                'aaaaeeeeiiiioooouuuuvvvvvnnnm'))
-            syl = re.sub(r'\d$', '', syl).replace('u:', 'v').lower()
-            if not re.fullmatch(r'[a-z]+', syl):
-                syls = None
+        key = (py, word)
+        if key not in multi_entries:
+            multi_entries[key] = min(max(1, freq), 100)
+            if len(multi_entries) >= MAX_MULTI_WORDS:
                 break
-            syls.append(syl)
-        if not syls:
-            continue
-        # the word's own pinyin overrides per-character guessing (handles polyphones)
-        full = "'".join(syls)
-        ini = ''.join(s[0] for s in syls)
-        seen.add(word)
-        entries.append((word, full, ini, NEW_WORD_FREQ))
 
-# Also make sure every single character with pinyin is available, so the user can
-# always type something even if the word list lacks it.
-for ch, rs in char_pinyin.items():
-    if not ('\u4e00' <= ch <= '\u9fff'):
-        continue
-    if ch in seen:
-        continue
-    r = rs[0]
-    entries.append((ch, r, r[0], 1))
-    seen.add(ch)
+single_list = [(py, py[0], word, fq) for (py, word), fq in single_entries.items()]
+single_list.sort(key=lambda e: -e[3])
 
-entries.sort(key=lambda e: -e[3])
-# Drop exact (pinyin, word) duplicates produced by polyphone tone variants.
-deduped = []
-seen_pairs = set()
-for e in entries:
-    key = (e[0], e[2])
-    if key in seen_pairs:
-        continue
-    seen_pairs.add(key)
-    deduped.append(e)
-entries = deduped[:MAX_WORDS]
+multi_list = [
+    (py, ''.join(s[0] for s in py.split("'")), word, fq)
+    for (py, word), fq in multi_entries.items()
+]
+multi_list.sort(key=lambda e: -e[3])
+multi_list = multi_list[:MAX_MULTI_WORDS]
 
-# Emit both the separated form (ni'hao) and the compact form (nihao) so the runtime
-# index can match whatever the user types without pre-processing.
+all_entries = single_list + multi_list
+
 with open(OUT, 'w', encoding='utf-8') as f:
-    for word, full, ini, fq in entries:
-        compact = full.replace("'", '')
-        f.write(f'{compact},{ini},{word},{fq}\n')
-        if compact != full:
-            f.write(f'{full},{ini},{word},{fq}\n')
+    for py, ini, word, fq in all_entries:
+        f.write(f'{py},{ini},{word},{fq}\n')
 
-print(f'wrote {len(entries)} entries to {OUT}', file=sys.stderr)
-multi = sum(1 for e in entries if len(e[0]) > 1)
-print(f'  multi-char words: {multi}', file=sys.stderr)
+size_mb = os.path.getsize(OUT) / (1024 * 1024)
+print(
+    f'wrote {len(all_entries)} entries ({len(single_list)} singles, {len(multi_list)} multi) '
+    f'-> {OUT} ({size_mb:.2f} MB)',
+    file=sys.stderr,
+)

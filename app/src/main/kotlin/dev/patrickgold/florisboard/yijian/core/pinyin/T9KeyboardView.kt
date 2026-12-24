@@ -23,6 +23,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,6 +40,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
@@ -50,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,7 +68,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -513,6 +519,21 @@ private fun T9MainGrid(
     }
 }
 
+private val T9CompactTextStyle = TextStyle(
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+    lineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.Both,
+    ),
+)
+
+/** Converts a physical Dp text size to Sp independent of Android's system fontScale. */
+@Composable
+private fun Dp.toFixedSp(): TextUnit {
+    val density = LocalDensity.current
+    return with(density) { (this@toFixedSp.value / fontScale).sp }
+}
+
 /**
  * Left vertical column spanning Rows 1–3:
  * shows quick punctuation when idle, and ranked valid pinyin syllables when composing.
@@ -533,41 +554,88 @@ private fun T9LeftSidebar(
         modifier = modifier,
     ) {
         val onSurface = LocalContentColor.current
-        if (isComposing) {
-            if (syllables.isEmpty() && hasPinned) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(onClick = onResetPins),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "重置",
-                        color = onSurface.copy(alpha = 0.85f),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val rowHeight = (maxHeight / 4f).coerceAtLeast(30.dp)
+            if (isComposing) {
+                if (syllables.isEmpty() && hasPinned) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(onClick = onResetPins),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "重置",
+                            color = onSurface.copy(alpha = 0.85f),
+                            fontSize = 13.dp.toFixedSp(),
+                            fontWeight = FontWeight.Medium,
+                            style = T9CompactTextStyle,
+                            maxLines = 1,
+                        )
+                    }
+                } else {
+                    val listState = rememberLazyListState()
+                    // Always snap back to top when syllables change so top-ranked syllables
+                    // (e.g. "dai", "da") are never hidden above an anchored item (like "e").
+                    LaunchedEffect(syllables) {
+                        listState.scrollToItem(0)
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        items(syllables, key = { it }) { syl ->
+                            val textSize = if (syl.length <= 4) 14.dp.toFixedSp() else 12.dp.toFixedSp()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(rowHeight)
+                                    .clickable { onPickSyllable(syl) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = syl,
+                                    color = onSurface,
+                                    fontSize = textSize,
+                                    fontWeight = FontWeight.Medium,
+                                    style = T9CompactTextStyle,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.65f)
+                                    .height(0.5.dp)
+                                    .background(onSurface.copy(alpha = 0.12f)),
+                            )
+                        }
+                    }
                 }
             } else {
+                val punctState = rememberLazyListState()
                 LazyColumn(
+                    state = punctState,
                     modifier = Modifier.fillMaxSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    items(syllables, key = { it }) { syl ->
+                    items(QUICK_ZH_PUNCTUATIONS, key = { it }) { punct ->
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(42.dp)
-                                .clickable { onPickSyllable(syl) },
+                                .height(rowHeight)
+                                .clickable { onPickPunctuation(punct) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = syl,
+                                text = punct,
                                 color = onSurface,
-                                fontSize = if (syl.length <= 4) 15.sp else 13.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontSize = 17.dp.toFixedSp(),
+                                style = T9CompactTextStyle,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
                             )
                         }
                         Box(
@@ -577,34 +645,6 @@ private fun T9LeftSidebar(
                                 .background(onSurface.copy(alpha = 0.12f)),
                         )
                     }
-                }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                items(QUICK_ZH_PUNCTUATIONS, key = { it }) { punct ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(42.dp)
-                            .clickable { onPickPunctuation(punct) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = punct,
-                            color = onSurface,
-                            fontSize = 18.sp,
-                            maxLines = 1,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.65f)
-                            .height(0.5.dp)
-                            .background(onSurface.copy(alpha = 0.12f)),
-                    )
                 }
             }
         }
@@ -663,7 +703,6 @@ private fun T9DigitKey(
                             }
                         }
 
-                        var committed = false
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
@@ -685,7 +724,6 @@ private fun T9DigitKey(
                                             onTapState()
                                         }
                                     }
-                                    committed = true
                                     break
                                 }
                                 val dx = change.position.x - down.position.x
@@ -704,9 +742,6 @@ private fun T9DigitKey(
                             }
                         } finally {
                             lpJob.cancel()
-                            if (!committed) {
-                                // Gesture cancelled
-                            }
                             pressed = false
                             swipeUpActive = false
                             longPressActive = false
@@ -715,33 +750,46 @@ private fun T9DigitKey(
                 },
         ) {
             val onSurface = LocalContentColor.current
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(vertical = 3.dp, horizontal = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                    .padding(horizontal = 2.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = spec.digit.toString(),
-                    color = if (swipeUpActive) onSurface else onSurface.copy(alpha = 0.48f),
-                    fontSize = if (swipeUpActive) 13.sp else 11.sp,
-                    fontWeight = if (swipeUpActive) FontWeight.Bold else FontWeight.Normal,
-                    lineHeight = 13.sp,
-                    maxLines = 1,
-                )
-                Text(
-                    text = if (spec.digit == '1') {
-                        if (isComposing) spec.composingLabel else spec.idleLabel
-                    } else {
-                        spec.composingLabel
-                    },
-                    color = onSurface,
-                    fontSize = if (spec.digit == '1') 16.sp else 18.sp,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 20.sp,
-                    maxLines = 1,
-                )
+                val h = maxHeight.value
+                val digitDp = (if (swipeUpActive) 11.5f else 10f).coerceAtMost(h * 0.24f).coerceAtLeast(8f).dp
+                val mainTarget = if (spec.digit == '1') 14.5f else 15.5f
+                val mainDp = mainTarget.coerceAtMost(h * 0.36f).coerceAtLeast(11f).dp
+                val gapDp = if (h >= 44f) 2.dp else 1.dp
+
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(gapDp, Alignment.CenterVertically),
+                ) {
+                    Text(
+                        text = spec.digit.toString(),
+                        color = if (swipeUpActive) onSurface else onSurface.copy(alpha = 0.50f),
+                        fontSize = digitDp.toFixedSp(),
+                        fontWeight = if (swipeUpActive) FontWeight.Bold else FontWeight.Normal,
+                        style = T9CompactTextStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = if (spec.digit == '1') {
+                            if (isComposing) spec.composingLabel else spec.idleLabel
+                        } else {
+                            spec.composingLabel
+                        },
+                        color = onSurface,
+                        fontSize = mainDp.toFixedSp(),
+                        fontWeight = FontWeight.Medium,
+                        style = T9CompactTextStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
 
@@ -759,8 +807,9 @@ private fun T9DigitKey(
                     Text(
                         text = spec.digit.toString(),
                         color = LocalContentColor.current,
-                        fontSize = 20.sp,
+                        fontSize = 19.dp.toFixedSp(),
                         fontWeight = FontWeight.Bold,
+                        style = T9CompactTextStyle,
                     )
                 }
             }
@@ -792,8 +841,9 @@ private fun T9DigitKey(
                                 Text(
                                     text = opt,
                                     color = onPopup,
-                                    fontSize = 18.sp,
+                                    fontSize = 17.dp.toFixedSp(),
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    style = T9CompactTextStyle,
                                 )
                             }
                         }
@@ -944,21 +994,27 @@ private fun T9SpaceKey(
                 Text(
                     text = "松开结束",
                     color = onSurface,
-                    fontSize = 14.sp,
+                    fontSize = 14.dp.toFixedSp(),
                     fontWeight = FontWeight.Medium,
+                    style = T9CompactTextStyle,
+                    maxLines = 1,
                 )
             } else if (isComposing) {
                 Text(
                     text = "选词",
                     color = onSurface.copy(alpha = 0.85f),
-                    fontSize = 15.sp,
+                    fontSize = 15.dp.toFixedSp(),
                     fontWeight = FontWeight.Medium,
+                    style = T9CompactTextStyle,
+                    maxLines = 1,
                 )
             } else {
                 Text(
                     text = "空格",
                     color = onSurface.copy(alpha = 0.65f),
-                    fontSize = 14.sp,
+                    fontSize = 14.dp.toFixedSp(),
+                    style = T9CompactTextStyle,
+                    maxLines = 1,
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Icon(
@@ -978,7 +1034,7 @@ private fun T9ActionKey(
     modifier: Modifier,
     attributes: SnyggQueryAttributes = emptyMap(),
     isFunctional: Boolean = false,
-    fontSize: TextUnit = 16.sp,
+    fontSize: TextUnit = 15.sp,
     fontWeight: FontWeight = FontWeight.Normal,
     icon: ImageVector? = null,
     onClick: () -> Unit,
@@ -1020,15 +1076,25 @@ private fun T9ActionKey(
                 modifier = Modifier.size(20.dp),
             )
         } else {
-            Text(
-                text = label,
-                color = LocalContentColor.current,
-                fontSize = fontSize,
-                fontWeight = fontWeight,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                val targetDp = fontSize.value.coerceAtMost(maxHeight.value * 0.46f).coerceAtLeast(11f).dp
+                Text(
+                    text = label,
+                    color = LocalContentColor.current,
+                    fontSize = targetDp.toFixedSp(),
+                    fontWeight = fontWeight,
+                    style = T9CompactTextStyle,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1289,8 +1355,10 @@ private fun T9SymbolPanel(
                     Text(
                         text = sym,
                         color = LocalContentColor.current,
-                        fontSize = if (sym.length <= 2) 19.sp else 13.sp,
+                        fontSize = if (sym.length <= 2) 18.dp.toFixedSp() else 12.dp.toFixedSp(),
+                        style = T9CompactTextStyle,
                         maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -1433,8 +1501,10 @@ private fun T9ExpandedCandidatesPanel(
                     Text(
                         text = cand.word,
                         color = LocalContentColor.current,
-                        fontSize = if (cand.word.length <= 2) 19.sp else 16.sp,
+                        fontSize = if (cand.word.length <= 2) 18.dp.toFixedSp() else 15.dp.toFixedSp(),
+                        style = T9CompactTextStyle,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 6.dp),
                     )

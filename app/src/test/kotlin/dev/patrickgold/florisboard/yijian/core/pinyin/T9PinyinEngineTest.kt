@@ -60,14 +60,46 @@ class T9PinyinEngineTest : FunSpec({
             engine.queryT9("96636").candidates.first().word shouldBe "我们"
             engine.queryT9("5468426").candidates.first().word shouldBe "今天"
             engine.queryT9("743663").candidates.first().word shouldBe "什么"
-            engine.queryT9("368226").candidates.first().word shouldBe "豆包"
+            val res368226 = engine.queryT9("368226").candidates.take(5).map { it.word }
+            res368226 shouldContain "豆包"
+            res368226 shouldContain "豆瓣"
             engine.queryT9("768468").candidates.first().word shouldBe "搜狗"
             engine.queryT9("7487832").candidates.first().word shouldBe "输入法"
+            engine.queryT9("3243426").candidates.first().word shouldBe "带点"
+            engine.queryT9("3243426").leadingSyllables.first() shouldBe "dai"
             engine.queryT9(T9KeyMap.pinyinToDigits("weixin")).candidates.first().word shouldBe "微信"
             engine.queryT9(T9KeyMap.pinyinToDigits("zhifubao")).candidates.first().word shouldBe "支付宝"
             engine.queryT9(T9KeyMap.pinyinToDigits("yanzhengma")).candidates.first().word shouldBe "验证码"
             engine.queryT9(T9KeyMap.pinyinToDigits("jiugongge")).candidates.first().word shouldBe "九宫格"
             engine.queryT9(T9KeyMap.pinyinToDigits("meiwenti")).candidates.first().word shouldBe "没问题"
+            engine.queryT9(T9KeyMap.pinyinToDigits("haoda")).candidates.take(5).map { it.word } shouldContain "好哒"
+            engine.queryT9(T9KeyMap.pinyinToDigits("kafei")).candidates.first().word shouldBe "咖啡"
+            engine.queryT9(T9KeyMap.pinyinToDigits("naicha")).candidates.first().word shouldBe "奶茶"
+            engine.queryT9(T9KeyMap.pinyinToDigits("yishengjun")).candidates.first().word shouldBe "益生菌"
+        }
+
+        test("fuzzy pinyin matches z/zh, s/sh, n/l, f/h, an/ang, in/ing when enabled") {
+            val zongguoDigits = T9KeyMap.pinyinToDigits("zongguo") // 9664486
+            engine.queryT9(zongguoDigits, fuzzyConfig = FuzzyPinyinConfig.Disabled)
+                .candidates.map { it.word } shouldNotContain "中国"
+            engine.queryT9(zongguoDigits, fuzzyConfig = FuzzyPinyinConfig(enabled = true, zZh = true))
+                .candidates.take(10).map { it.word } shouldContain "中国"
+
+            val jingtianDigits = T9KeyMap.pinyinToDigits("jingtian") // 54648426
+            engine.queryT9(jingtianDigits, fuzzyConfig = FuzzyPinyinConfig(enabled = true, inIng = true))
+                .candidates.take(10).map { it.word } shouldContain "今天"
+
+            val lihaoDigits = T9KeyMap.pinyinToDigits("lihao") // 54426
+            engine.queryT9(lihaoDigits, fuzzyConfig = FuzzyPinyinConfig(enabled = true, nL = true))
+                .candidates.take(10).map { it.word } shouldContain "你好"
+
+            val siDigits = T9KeyMap.pinyinToDigits("si") // 74
+            engine.queryT9(siDigits, fuzzyConfig = FuzzyPinyinConfig(enabled = true, sSh = true))
+                .candidates.take(15).map { it.word } shouldContain "是"
+
+            // 26-key fuzzy support
+            engine.query("zongguo", fuzzyConfig = FuzzyPinyinConfig(enabled = true, zZh = true))
+                .take(10) shouldContain "中国"
         }
 
         test("decodes prefix input before the last syllable is finished") {
@@ -85,7 +117,8 @@ class T9PinyinEngineTest : FunSpec({
             val res94 = engine.queryT9("94").candidates.map { it.word }
             res94.take(10) shouldContain "一"
             res94.take(10) shouldContain "一个"
-            res94.take(10) shouldContain "中国"
+            res94.take(10) shouldContain "这个"
+            res94 shouldContain "中国"
 
             val res96 = engine.queryT9("96").candidates.map { it.word }
             res96.take(5) shouldContain "我"

@@ -701,6 +701,58 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
     }
 
+    val pinyin = Pinyin()
+    inner class Pinyin {
+        val fuzzyEnabled = boolean(
+            key = "pinyin__fuzzy_enabled",
+            default = false,
+        )
+        val fuzzyZZh = boolean(
+            key = "pinyin__fuzzy_z_zh",
+            default = true,
+        )
+        val fuzzyCCh = boolean(
+            key = "pinyin__fuzzy_c_ch",
+            default = true,
+        )
+        val fuzzySSh = boolean(
+            key = "pinyin__fuzzy_s_sh",
+            default = true,
+        )
+        val fuzzyNL = boolean(
+            key = "pinyin__fuzzy_n_l",
+            default = false,
+        )
+        val fuzzyFH = boolean(
+            key = "pinyin__fuzzy_f_h",
+            default = false,
+        )
+        val fuzzyLR = boolean(
+            key = "pinyin__fuzzy_l_r",
+            default = false,
+        )
+        val fuzzyAnAng = boolean(
+            key = "pinyin__fuzzy_an_ang",
+            default = true,
+        )
+        val fuzzyEnEng = boolean(
+            key = "pinyin__fuzzy_en_eng",
+            default = true,
+        )
+        val fuzzyInIng = boolean(
+            key = "pinyin__fuzzy_in_ing",
+            default = true,
+        )
+        val fuzzyIanIang = boolean(
+            key = "pinyin__fuzzy_ian_iang",
+            default = false,
+        )
+        val fuzzyUanUang = boolean(
+            key = "pinyin__fuzzy_uan_uang",
+            default = false,
+        )
+    }
+
     val theme = Theme()
     inner class Theme {
         val mode = enum(

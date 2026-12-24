@@ -135,12 +135,19 @@ fun HomeScreen() {
             }
 
             SegmentedListColumn {
-                val count = 1
+                val count = 2
                 Preference(
                     shapes = ListItemDefaults.segmentedShapes(0, count),
                     icon = Icons.Outlined.Translate,
                     title = stringRes(R.string.settings__translation__title),
                     onClick = { navController.navigate(Routes.Settings.Translation) },
+                )
+                Preference(
+                    shapes = ListItemDefaults.segmentedShapes(1, count),
+                    icon = Icons.Outlined.Keyboard,
+                    title = "中文拼音与模糊音",
+                    summary = "九宫格模糊拼音设置（z/zh、c/ch、s/sh、n/l、an/ang 等）",
+                    onClick = { navController.navigate(Routes.Settings.Pinyin) },
                 )
             }
 

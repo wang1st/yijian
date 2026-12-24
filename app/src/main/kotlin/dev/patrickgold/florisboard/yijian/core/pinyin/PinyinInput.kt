@@ -108,6 +108,9 @@ class PinyinInput internal constructor(
     /** Filter inside [T9SubMode.CANDIDATES_EXPANDED]: when true, show single characters only. */
     val singleCharFilter = MutableStateFlow(false)
 
+    /** Active fuzzy pinyin (模糊拼音) settings, live-synced from preferences. */
+    val fuzzyConfig = MutableStateFlow(FuzzyPinyinConfig.Disabled)
+
     private val _lastCommittedWord = MutableStateFlow("")
     val lastCommittedWord: StateFlow<String> = _lastCommittedWord.asStateFlow()
 
@@ -116,6 +119,14 @@ class PinyinInput internal constructor(
 
     val isComposing: Boolean
         get() = rawDigits.value.isNotEmpty() || composing.value.isNotEmpty()
+
+    fun updateFuzzyConfig(config: FuzzyPinyinConfig) {
+        if (fuzzyConfig.value == config) return
+        fuzzyConfig.value = config
+        if (active.value && isComposing) {
+            refresh()
+        }
+    }
 
     init {
         // Re-run query automatically once dictionary finishes background preload.
@@ -371,6 +382,7 @@ class PinyinInput internal constructor(
             pinnedSyllables = pinnedSyllables.value,
             limit = 120,
             userFreq = userFreq,
+            fuzzyConfig = fuzzyConfig.value,
         )
         t9Candidates.value = result.candidates
         candidates.value = result.candidates.map { it.word }
@@ -381,7 +393,7 @@ class PinyinInput internal constructor(
 
     private fun refresh26Key() {
         val q = composing.value
-        val list = if (q.isEmpty()) engine.commonCharacters() else engine.query(q)
+        val list = if (q.isEmpty()) engine.commonCharacters() else engine.query(q, fuzzyConfig = fuzzyConfig.value)
         candidates.value = list
         t9Candidates.value = list.map { T9Candidate(word = it, pinyin = q, consumedDigits = q.length) }
         bestRawLatin.value = q

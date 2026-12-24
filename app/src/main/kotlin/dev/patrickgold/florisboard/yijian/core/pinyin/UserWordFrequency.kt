@@ -58,8 +58,8 @@ class UserWordFrequency(private val storageFile: File? = null) {
     /** Returns an additive frequency boost for [word] based on user selection history. */
     fun boostFor(word: String): Int {
         val count = wordCounts[word] ?: return 0
-        // Responsive personal learning: 2-3 picks promote a user-preferred homophone/phrase.
-        return minOf(count, 200) * 15_000
+        // Responsive personal learning on rime-ice weight scale: 2-3 picks promote preferred words.
+        return minOf(count, 200) * 150_000
     }
 
     /** Records that the user selected [word] (with optional [syllablePinyin] and [prevWord]). */

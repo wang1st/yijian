@@ -71,6 +71,7 @@ import dev.patrickgold.florisboard.app.settings.localization.LocalizationScreen
 import dev.patrickgold.florisboard.app.settings.localization.SelectLocaleScreen
 import dev.patrickgold.florisboard.app.settings.localization.SubtypeEditorScreen
 import dev.patrickgold.florisboard.app.settings.media.MediaScreen
+import dev.patrickgold.florisboard.app.settings.pinyin.PinyinScreen
 import dev.patrickgold.florisboard.app.settings.review.ExpressionLibraryScreen
 import dev.patrickgold.florisboard.app.settings.review.PersonalPracticeScreen
 import dev.patrickgold.florisboard.app.settings.review.ExpressionPracticeScreen
@@ -182,6 +183,10 @@ object Routes {
         @Serializable
         @Deeplink("settings/translation")
         object Translation
+
+        @Serializable
+        @Deeplink("settings/pinyin")
+        object Pinyin
 
         @Serializable
         @Deeplink("settings/review")
@@ -384,6 +389,7 @@ object Routes {
 
             composableWithDeepLink(Settings.Smartbar::class) { SmartbarScreen() }
             composableWithDeepLink(Settings.Translation::class) { TranslationScreen() }
+            composableWithDeepLink(Settings.Pinyin::class) { PinyinScreen() }
             composableWithDeepLink(Settings.Review::class) { ReviewHomeScreen() }
             composableWithDeepLink(Settings.ReviewPractice::class) { ReviewPracticeScreen() }
             composableWithDeepLink(Settings.ReviewHistory::class) { dev.patrickgold.florisboard.app.settings.review.ExpressionBookScreen(embedded = false) }
