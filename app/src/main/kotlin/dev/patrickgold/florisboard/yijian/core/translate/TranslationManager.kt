@@ -395,7 +395,7 @@ class TranslationManager(
                         return@updateState
                     }
                     voiceStatus.value = null
-                    val committed = emitTextDirect(polished.asK3String())
+                    val committed = emitTextDirect(polished.asK3String(), trackForLearning = false)
                     if (committed) {
                         enqueuePassiveLearning(
                             utterance = polished,
@@ -429,16 +429,20 @@ class TranslationManager(
 
     // ---- Passive learning capture for Chinese typing & direct voice -----------------
 
-    private val chineseBufferLock = Any()
-    private val chineseUtteranceBuffer = StringBuilder()
-    @Volatile
-    private var chineseIdleFlushJob: kotlinx.coroutines.Job? = null
+    private val MAX_PASSIVE_LEARNING_CHARS = 600
+    private val chineseTracker = ChineseInputSessionTracker(maxUtteranceChars = MAX_PASSIVE_LEARNING_CHARS)
     private val recentRecordedUtterances = LinkedHashSet<String>()
 
-    private fun canRecordPassiveLearning(state: ImeState): Boolean {
+    fun hasPendingChineseSession(): Boolean = chineseTracker.hasPendingSession
+
+    private fun canRecordPassiveLearning(
+        state: ImeState,
+        allowDisconnectedEditor: Boolean = false,
+    ): Boolean {
         if (!prefs.pinyin.autoRecordChineseLearning.get()) return false
         if (state.flags.isIncognitoMode) return false
         if (prefs.translation.apiKey.get().isBlank() || prefs.translation.baseUrl.get().isBlank()) return false
+        if (allowDisconnectedEditor && state.editor === ImeEditor.Disconnected) return true
         val info = state.editor.info
         if (info.isRawInputEditor) return false
         if (info.packageName == FlorisApplication.getHack().packageName) return false
@@ -453,70 +457,94 @@ class TranslationManager(
         }
     }
 
+    /** Captures baseline text when an editor starts so pre-existing notes are never mis-recorded. */
+    fun onChineseEditorStarted(state: ImeState, sameField: Boolean, samePackage: Boolean) {
+        val allowed = canRecordPassiveLearning(state)
+        val snapshot = if (allowed) state.editor.currentIc()?.readEditorTextSnapshot() else null
+        chineseTracker.onEditorStarted(
+            initialSnapshot = snapshot,
+            sameField = sameField,
+            samePackage = samePackage,
+            recordingAllowed = allowed,
+        )
+    }
+
     /**
-     * Observes committed Chinese text/punctuation from 9-key T9 or 26-key Pinyin and batches it
-     * into complete utterances for silent background English-idiom study logging.
+     * Observes any committed edit (T9/26-key Chinese, digits, English words, symbols, spaces,
+     * clipboard paste) by snapshotting the live editor content from [InputConnection].
      */
-    fun observeChineseInput(text: String, state: ImeState) {
-        if (text.isEmpty()) return
-        if (!canRecordPassiveLearning(state)) {
-            clearChineseUtteranceBuffer()
+    fun observeChineseCommittedText(committedText: String, state: ImeState, fromPinyin: Boolean) {
+        if (committedText.isEmpty()) return
+        val allowed = canRecordPassiveLearning(state)
+        if (!allowed) {
+            chineseTracker.clear()
             return
         }
-        var shouldFlushNow = false
-        synchronized(chineseBufferLock) {
-            if (chineseUtteranceBuffer.length + text.length > 320) {
-                shouldFlushNow = true
-            }
-            chineseUtteranceBuffer.append(text)
-            val last = text.last()
-            if (last == '。' || last == '！' || last == '？' || last == '\n' || last == '!' || last == '?') {
-                shouldFlushNow = true
-            }
-        }
-        if (shouldFlushNow) {
-            flushChineseUtterance(state, minCjk = 2)
-        } else {
-            chineseIdleFlushJob?.cancel()
-            chineseIdleFlushJob = scope.launch {
-                kotlinx.coroutines.delay(3_500L)
-                flushChineseUtterance(imeController.snapshotState(), minCjk = 3)
-            }
+        val snapshot = state.editor.currentIc()?.readEditorTextSnapshot()
+        chineseTracker.onTextCommitted(
+            committedText = committedText,
+            liveSnapshot = snapshot,
+            fromPinyin = fromPinyin,
+            recordingAllowed = true,
+        )
+    }
+
+    /** Tracks Backspace / Forward Delete / Swipe-Delete so manual clears are never flushed as sends. */
+    fun observeChineseDelete(state: ImeState, deletedCount: Int = 1) {
+        val snapshot = state.editor.currentIc()?.readEditorTextSnapshot()
+        chineseTracker.onDelete(
+            nowMs = System.currentTimeMillis(),
+            liveSnapshot = snapshot,
+            deletedCount = deletedCount,
+        )
+    }
+
+    /**
+     * Syncs the cached snapshot with live editor text on selection updates (capturing mid-sentence
+     * edits, async WebView DOM commits, and host-app Send clears).
+     */
+    fun syncChineseEditorSnapshot(state: ImeState, allowFlushOnEmpty: Boolean = true) {
+        val snapshot = state.editor.currentIc()?.readEditorTextSnapshot() ?: return
+        val flushed = chineseTracker.onEditorUpdated(snapshot, System.currentTimeMillis())
+        if (allowFlushOnEmpty && flushed != null) {
+            enqueuePassiveLearning(
+                utterance = flushed,
+                sourceTag = "中文输入",
+                state = state,
+                minCjk = 2,
+                allowDisconnectedEditor = true,
+            )
         }
     }
 
-    /** Removes the last buffered character when the user backspaces committed Chinese text. */
-    fun observeChineseBackspace() {
-        synchronized(chineseBufferLock) {
-            if (chineseUtteranceBuffer.isNotEmpty()) {
-                chineseUtteranceBuffer.deleteCharAt(chineseUtteranceBuffer.length - 1)
-                if (chineseUtteranceBuffer.isEmpty()) {
-                    chineseIdleFlushJob?.cancel()
-                    chineseIdleFlushJob = null
-                }
-            }
-        }
+    /** Refreshes the cached live snapshot when the keyboard is temporarily hidden. */
+    fun refreshChineseSnapshot(state: ImeState) {
+        val snapshot = state.editor.currentIc()?.readEditorTextSnapshot()
+        chineseTracker.refreshSnapshot(snapshot)
     }
 
     fun clearChineseUtteranceBuffer() {
-        synchronized(chineseBufferLock) {
-            chineseUtteranceBuffer.setLength(0)
-            chineseIdleFlushJob?.cancel()
-            chineseIdleFlushJob = null
-        }
+        chineseTracker.clear()
     }
 
-    /** Flushes any accumulated Chinese sentence (on Enter, Send, punctuation, or editor close). */
-    fun flushChineseUtterance(state: ImeState, minCjk: Int = 2) {
-        val raw = synchronized(chineseBufferLock) {
-            chineseIdleFlushJob?.cancel()
-            chineseIdleFlushJob = null
-            if (chineseUtteranceBuffer.isEmpty()) return
-            val s = chineseUtteranceBuffer.toString()
-            chineseUtteranceBuffer.setLength(0)
-            s
-        }
-        enqueuePassiveLearning(utterance = raw, sourceTag = "中文输入", state = state, minCjk = minCjk)
+    /** Flushes the complete live Chinese utterance (on Send/Enter action or editor finish). */
+    fun flushChineseUtterance(
+        state: ImeState,
+        minCjk: Int = 2,
+        keepBaselineFromLive: Boolean = false,
+    ) {
+        val snapshot = state.editor.currentIc()?.readEditorTextSnapshot()
+        val raw = chineseTracker.consumeFlushCandidate(
+            liveSnapshot = snapshot,
+            keepBaselineFromLive = keepBaselineFromLive,
+        ) ?: return
+        enqueuePassiveLearning(
+            utterance = raw,
+            sourceTag = "中文输入",
+            state = state,
+            minCjk = minCjk,
+            allowDisconnectedEditor = true,
+        )
     }
 
     private fun normalizeUtteranceKey(text: String): String =
@@ -540,22 +568,23 @@ class TranslationManager(
         sourceTag: String,
         state: ImeState,
         minCjk: Int,
+        allowDisconnectedEditor: Boolean = false,
     ) {
-        if (!canRecordPassiveLearning(state)) return
-        val cleaned = utterance.trim().trim('，', '、', ',', ' ')
-        if (cleaned.length < 2 || cleaned.length > MAX_TRANSLATE_CHARS) return
-        val cjkCount = cleaned.count { it.code in 0x3400..0x9FFF || it.code in 0xF900..0xFAFF }
-        val latinWords = cleaned.split(Regex("\\s+")).count { token ->
+        if (!canRecordPassiveLearning(state, allowDisconnectedEditor = allowDisconnectedEditor)) return
+        val exactUtterance = utterance.trim()
+        if (exactUtterance.length < 2 || exactUtterance.length > MAX_PASSIVE_LEARNING_CHARS) return
+        val cjkCount = ChineseInputSessionTracker.countCjk(exactUtterance)
+        val latinWords = exactUtterance.split(Regex("\\s+")).count { token ->
             token.count { it in 'a'..'z' || it in 'A'..'Z' } >= 2
         }
         val qualifies = cjkCount >= minCjk || (sourceTag == "语音输入" && latinWords >= 2)
         if (!qualifies) return
-        if (!markUtteranceRecorded(cleaned)) return
+        if (!markUtteranceRecorded(exactUtterance)) return
 
         val recordedAt = System.currentTimeMillis()
         scope.launch(Dispatchers.IO) {
             runCatching {
-                val lesson = generateSpokenEnglishLessonBlocking(cleaned, sourceTag) ?: return@launch
+                val lesson = generateSpokenEnglishLessonBlocking(exactUtterance, sourceTag) ?: return@launch
                 val usageTag = if (lesson.keyPhrase.isNotBlank()) {
                     "$sourceTag · ${lesson.keyPhrase}"
                 } else {
@@ -567,10 +596,12 @@ class TranslationManager(
                     }
                     append(lesson.explanation)
                 }.trim()
+                // Preserve the user's exact verbatim input in both original and translation
+                // so the practice notebook never alters what the user actually typed.
                 teacher.record(
-                    original = lesson.chinese,
+                    original = exactUtterance,
                     corrected = lesson.spokenEnglish,
-                    translation = lesson.chinese,
+                    translation = exactUtterance,
                     corrections = emptyList(),
                     note = "[$sourceTag] $noteBody",
                     timestamp = recordedAt,
@@ -584,7 +615,6 @@ class TranslationManager(
 
     private data class SpokenEnglishLesson(
         val spokenEnglish: String,
-        val chinese: String,
         val explanation: String,
         val keyPhrase: String,
     )
@@ -595,17 +625,16 @@ class TranslationManager(
         if (baseUrl.isBlank() || apiKey.isBlank()) return null
         val model = prefs.translation.model.get()
 
-        val systemPrompt = """你是「咕咕输入法」的私人英语口语老师。用户刚才通过「$sourceTag」输入了一句话，请为他的英语学习记录生成最地道的日常英语口语表达与实用讲解。
+        val systemPrompt = """你是「咕咕输入法」的私人英语口语老师。用户刚才通过「$sourceTag」输入了以下完整原文，请严格基于这句原文，为他的英语学习记录生成最地道的日常英语口语表达与实用讲解。
 要求：
-1. spoken_english：给出母语者在日常聊天/真实生活里最地道、最自然的一句英语口语表达（口语优先，拒绝中式直译和生硬书面语，完整保留原意与语气）。
-2. chinese：整理好这句话通顺自然的中文原意（去除口头禅或残缺标点，不篡改原意）。
-3. key_phrase：提取这句里最值得记住的 1~2 个核心英文搭配或高频短语（如 "grab a bite"、"on the same page"），没有可留空。
-4. explanation：用简洁易懂的中文写 2~3 句实用讲解：
+1. spoken_english：给出母语者在日常聊天/真实生活里最地道、最自然的一句英语口语表达（口语优先，拒绝中式直译和生硬书面语，必须完整保留原文的全部信息、数字、英文词、专有名词与语气，不得遗漏或篡改原意）。
+2. key_phrase：提取这句里最值得记住的 1~2 个核心英文搭配或高频短语（如 "grab a bite"、"on the same page"），没有可留空。
+3. explanation：用简洁易懂的中文写 2~3 句实用讲解：
    - 拆解为什么母语者这样说（核心动词/搭配/语境语气）
    - 点出常见的中式直译避坑点，或顺带补充 1 个同义日常口语说法。
 
 严格只输出 JSON，不要输出任何其他内容：
-{"spoken_english":"...","chinese":"...","key_phrase":"...","explanation":"..."}"""
+{"spoken_english":"...","key_phrase":"...","explanation":"..."}"""
 
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -629,13 +658,11 @@ class TranslationManager(
         if (content.isBlank()) return null
         val jo = JSONObject(content)
         val english = jo.optString("spoken_english").trim()
-        val chinese = jo.optString("chinese").trim().ifBlank { utterance }
         val explanation = jo.optString("explanation").trim()
         val keyPhrase = jo.optString("key_phrase").trim()
         if (english.isBlank()) return null
         return SpokenEnglishLesson(
             spokenEnglish = english,
-            chinese = chinese,
             explanation = explanation.ifBlank { "地道日常口语表达：$english" },
             keyPhrase = keyPhrase,
         )

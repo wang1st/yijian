@@ -424,6 +424,9 @@ class FlorisImeService : LifecycleInputMethodService() {
     override fun onFinishInput() {
         flogInfo { "(no args)" }
         super.onFinishInput()
+        imeController.updateStateBlocking {
+            handleFinishInput()
+        }
         NlpInlineAutofill.clearInlineSuggestions()
     }
 

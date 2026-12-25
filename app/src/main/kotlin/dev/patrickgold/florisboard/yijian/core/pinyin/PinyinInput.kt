@@ -728,9 +728,7 @@ class PinyinInput internal constructor(
         } finally {
             suppressComposingCallback = false
         }
-        if (scope.emitTextDirect(text.asK3String())) {
-            scope.observeChineseText(text)
-        }
+        scope.emitTextDirect(text.asK3String(), fromPinyin = true)
         if (isComposing) {
             emitCurrentComposingPreview()
         }

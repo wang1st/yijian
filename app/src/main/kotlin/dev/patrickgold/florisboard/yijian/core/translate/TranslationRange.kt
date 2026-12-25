@@ -174,3 +174,65 @@ private fun InputConnection.confirmedExtractedRange(range: TranslationRange): Bo
         start >= 0 && end <= text.length && e.startOffset + end == range.end &&
         text.subSequence(start, end).toString() == range.text
 }
+
+internal data class EditorTextSnapshot(
+    val fullText: String,
+    val cursorParagraph: String,
+)
+
+internal fun extractCursorParagraph(text: String, selStart: Int, selEnd: Int): String {
+    if (text.isEmpty()) return ""
+    val left = minOf(selStart, selEnd).coerceIn(0, text.length)
+    val right = maxOf(selStart, selEnd).coerceIn(0, text.length)
+    var pStart = 0
+    for (i in left - 1 downTo 0) {
+        val c = text[i]
+        if (c == '\n' || c == '\r' || c == '\u2028' || c == '\u2029') {
+            pStart = i + 1
+            break
+        }
+    }
+    var pEnd = text.length
+    for (i in right until text.length) {
+        val c = text[i]
+        if (c == '\n' || c == '\r' || c == '\u2028' || c == '\u2029') {
+            pEnd = i
+            break
+        }
+    }
+    return text.substring(pStart, pEnd)
+}
+
+/**
+ * Reads the complete current text of the active editor (both before and after the cursor)
+ * together with the paragraph containing the cursor in a single IPC pass when possible.
+ */
+internal fun InputConnection.readEditorTextSnapshot(maxChars: Int = 1000): EditorTextSnapshot? {
+    val extracted = runCatching {
+        getExtractedText(ExtractedTextRequest().apply { hintMaxChars = maxChars }, 0)
+    }.getOrNull()
+    if (extracted != null && extracted.partialStartOffset < 0 && extracted.text != null) {
+        val full = extracted.text.toString()
+        val start = if (extracted.selectionStart in 0..full.length) extracted.selectionStart else full.length
+        val end = if (extracted.selectionEnd in 0..full.length) extracted.selectionEnd else start
+        return EditorTextSnapshot(full, extractCursorParagraph(full, start, end))
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val surr = runCatching { getSurroundingText(maxChars, maxChars, 0) }.getOrNull()
+        if (surr != null) {
+            val full = surr.text.toString()
+            val start = surr.selectionStart.coerceIn(0, full.length)
+            val end = surr.selectionEnd.coerceIn(0, full.length)
+            return EditorTextSnapshot(full, extractCursorParagraph(full, start, end))
+        }
+    }
+    val before = runCatching { getTextBeforeCursor(maxChars, 0)?.toString() }.getOrNull()
+    val selected = runCatching { getSelectedText(0)?.toString() }.getOrNull().orEmpty()
+    val after = runCatching { getTextAfterCursor(maxChars, 0)?.toString() }.getOrNull()
+    if (before == null && after == null && selected.isEmpty()) return null
+    val b = before.orEmpty()
+    val a = after.orEmpty()
+    val full = b + selected + a
+    return EditorTextSnapshot(full, extractCursorParagraph(full, b.length, b.length + selected.length))
+}
+

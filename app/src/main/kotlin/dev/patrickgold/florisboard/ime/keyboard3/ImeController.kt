@@ -206,7 +206,7 @@ class ImeController(
             val deleted = before.substring(deleteStart)
             if (deleted.isEmpty()) return@updateStateBlocking
             if (ic.deleteSurroundingText(deleted.length, 0)) {
-                translationManager.clearChineseUtteranceBuffer()
+                translationManager.observeChineseDelete(state, deletedCount = deleted.length)
                 _undoDeletedText.value = deleted
                 undoDeletedJob?.cancel()
                 undoDeletedJob = scope.launch {
@@ -258,9 +258,7 @@ class ImeController(
                     state.editor.sendDownUpKeyEvent(KeyEvent.KEYCODE_DPAD_LEFT)
                 }
             } else {
-                if (emitTextDirect(punct.asK3String())) {
-                    observeChineseText(punct)
-                }
+                emitTextDirect(punct.asK3String())
             }
         }
     }
@@ -640,7 +638,7 @@ class ImeController(
                     }
                 }
                 else -> {
-                    translationManager.flushChineseUtterance(state, minCjk = 3)
+                    translationManager.flushChineseUtterance(state, minCjk = 2)
                     translationManager.resetEditor()
                     pinyin.onEditorChanged()
                 }
@@ -765,6 +763,11 @@ class ImeController(
             )
             resetContent(initialSelection, initialSurrounding)
             expectedContentQueue.clear()
+            translationManager.onChineseEditorStarted(
+                state = state,
+                sameField = restarting || sameField,
+                samePackage = samePackage,
+            )
         }
 
         fun handleUpdateSelection(newSelection: K3TextRange, hasComposingSpan: Boolean = false) {
@@ -782,23 +785,23 @@ class ImeController(
             }
             val content = expectedContentQueue.popUntilOrNull { it.selection == newSelection }
             if (content != null) {
+                if (!pinyin.isComposing && translationManager.hasPendingChineseSession()) {
+                    // Async editors (e.g. WebView / Gemini) publish the real committed DOM text
+                    // right when onUpdateSelection arrives; sync our live snapshot here.
+                    translationManager.syncChineseEditorSnapshot(state, allowFlushOnEmpty = false)
+                }
                 flogDebug { "DEDUPLICATED!!1" }
                 return
             }
             val surrounding = state.editor.getSurroundingText(50, 10)
-            if (newSelection.start == 0 && newSelection.end == 0 && surrounding.textBefore.isEmpty()) {
-                // Host app cleared the input box (e.g. tapping WeChat's green Send button):
-                // flush any typed Chinese sentence into the background learning recorder.
-                translationManager.flushChineseUtterance(state, minCjk = 2)
+            if (!pinyin.isComposing) {
+                // Reads full live editor text (both before & after cursor). Only flushes when the
+                // ENTIRE input box becomes empty without a recent delete key (e.g. WeChat/Gemini Send).
+                translationManager.syncChineseEditorSnapshot(state, allowFlushOnEmpty = true)
             }
             resetContent(newSelection, surrounding)
             expectedContentQueue.push(state.content)
             translationManager.invalidateStaleRequest(state.editor)
-        }
-
-        /** Feeds committed Chinese text into the silent background spoken-English learning log. */
-        fun observeChineseText(text: String) {
-            translationManager.observeChineseInput(text, state)
         }
 
         override fun emit(value: K3StringOrDescriptor) {
@@ -839,24 +842,28 @@ class ImeController(
          * Used for the translation results themselves and for raw-buffer flushes.
          * Returns true when the commit succeeded.
          */
-        fun emitTextDirect(value: K3String): Boolean {
+        fun emitTextDirect(
+            value: K3String,
+            trackForLearning: Boolean = true,
+            fromPinyin: Boolean = false,
+        ): Boolean {
             inlineComposingSeq.incrementAndGet()
+            val committedText = java.text.Normalizer.normalize(value.toText(), java.text.Normalizer.Form.NFC)
             if (state.model.transforms.byType.isEmpty()) {
                 // The bundled layout emits literal text. k3's general transform path
                 // rewrites the whole input context, which document editors can append anew.
-                val text = java.text.Normalizer.normalize(value.toText(), java.text.Normalizer.Form.NFC)
                 val ic = state.editor.currentIc() ?: return false
-                if (!ic.commitText(text, 1)) return false
+                if (!ic.commitText(committedText, 1)) return false
                 hasInlineComposing.set(false)
                 val content = state.content
                 val surrounding = content.surroundingText.copy(
-                    textBefore = (content.surroundingText.textBefore + text).takeLast(50),
+                    textBefore = (content.surroundingText.textBefore + committedText).takeLast(50),
                     textSelected = "",
                 )
                 // Used for key labels and deduplicating callbacks only. The host positions
                 // every literal edit at its live selection, even if a callback is late.
                 state = state.copy(content = K3Content(
-                    selection = K3TextRange(content.selection.min + text.length),
+                    selection = K3TextRange(content.selection.min + committedText.length),
                     surroundingText = surrounding,
                     inputContext = surrounding.textBefore.asK3String(),
                 ))
@@ -865,6 +872,13 @@ class ImeController(
             }
             expectedContentQueue.push(state.content)
             reevaluateInputShiftState()
+            if (trackForLearning) {
+                translationManager.observeChineseCommittedText(
+                    committedText = committedText,
+                    state = state,
+                    fromPinyin = fromPinyin,
+                )
+            }
             return true
         }
 
@@ -1044,7 +1058,6 @@ class ImeController(
 
         override fun emitBackspace() {
             if (pinyin.onBackspace()) return
-            translationManager.observeChineseBackspace()
             translationManager.observeBackspace(this)
             if (state.model.transforms.byType.isEmpty()) {
                 // The editor owns selection, grapheme boundaries and cross-paragraph deletion.
@@ -1054,18 +1067,20 @@ class ImeController(
                 super.emitBackspace()
                 expectedContentQueue.push(state.content)
             }
+            translationManager.observeChineseDelete(state, deletedCount = 1)
         }
 
         override fun emitEnter() {
             if (pinyin.onEnter(this)) return
             pinyin.clearPredictions()
-            translationManager.flushChineseUtterance(state, minCjk = 2)
             val info = state.editor.info
             val action = info.imeOptions.action
             if (info.imeOptions.flagNoEnterAction || info.inputAttributes.flagTextMultiLine ||
                 action == ImeOptions.Action.NONE || action == ImeOptions.Action.UNSPECIFIED) {
                 emitEnterKey()
             } else {
+                // Submitting via IME action (Send / Search / Go / Done): capture full live box first.
+                translationManager.flushChineseUtterance(state, minCjk = 2)
                 emitEnterAction(action)
             }
         }
@@ -1087,6 +1102,7 @@ class ImeController(
             if (state.model.transforms.byType.isEmpty()) {
                 expectedContentQueue.clear()
                 state.editor.sendDownUpKeyEvent(KeyEvent.KEYCODE_FORWARD_DEL)
+                translationManager.observeChineseDelete(state, deletedCount = 1)
                 return
             }
             // TODO request additional text if too low on context length
@@ -1108,6 +1124,7 @@ class ImeController(
                     charsBefore = 0,
                     charsAfter = 1, // TODO
                 )
+                translationManager.observeChineseDelete(state, deletedCount = 1)
             }
         }
 
@@ -1128,7 +1145,7 @@ class ImeController(
             val translation = candidate.text.toString()
             if (range == null) {
                 // Only voice drafts have no editor text to replace.
-                if (!emitTextDirect(translation.asK3String())) {
+                if (!emitTextDirect(translation.asK3String(), trackForLearning = false)) {
                     translationManager.translationToCopy.value = translation
                     translationManager.setError("未能写入输入框，请重新点一下输入框后重试，或点击下方复制。")
                     return
@@ -1154,6 +1171,7 @@ class ImeController(
                 translationManager.rememberTranslation(inserted)
                 translationManager.offerUndo(inserted, range.text)
             }
+            translationManager.clearChineseUtteranceBuffer()
             translationManager.dismissRequest()
             if (candidate.correctedEnglish.isNotBlank()) translationManager.lastLesson.value = candidate
         }
@@ -1299,8 +1317,14 @@ class ImeController(
             reevaluateInputShiftState()
         }
 
-        fun handleFinishInputView(@Suppress("UNUSED_PARAMETER") finishingInput: Boolean = true) {
-            translationManager.flushChineseUtterance(state, minCjk = 3)
+        fun handleFinishInputView(finishingInput: Boolean = true) {
+            if (finishingInput) {
+                translationManager.flushChineseUtterance(state, minCjk = 2)
+            } else {
+                // User temporarily collapsed the keyboard while staying on the same field:
+                // snapshot live editor text before disconnecting, without prematurely chopping it.
+                translationManager.refreshChineseSnapshot(state)
+            }
             if (hasInlineComposing.compareAndSet(true, false)) {
                 runCatching { state.editor.currentIc()?.finishComposingText() }
             }
@@ -1312,6 +1336,10 @@ class ImeController(
             resetContent()
             state = state.copy(editor = ImeEditor.Disconnected)
             expectedContentQueue.clear()
+        }
+
+        fun handleFinishInput() {
+            translationManager.flushChineseUtterance(state, minCjk = 2)
         }
 
         override fun evaluateCompositionOf(
