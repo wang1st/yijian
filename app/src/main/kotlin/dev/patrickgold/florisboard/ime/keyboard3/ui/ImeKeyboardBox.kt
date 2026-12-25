@@ -17,12 +17,20 @@
 package dev.patrickgold.florisboard.ime.keyboard3.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -41,9 +49,16 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastRoundToInt
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.ime.core.DisplayLanguageNamesIn
@@ -254,6 +269,20 @@ fun ImeKeyboardBox(
     }
 }
 
+private val UnifiedKeyTextStyle = TextStyle(
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+    lineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.Both,
+    ),
+)
+
+@Composable
+private fun Dp.toUnifiedFixedSp(): TextUnit {
+    val density = LocalDensity.current
+    return with(density) { (this@toUnifiedFixedSp.value / fontScale).sp }
+}
+
 @Composable
 private fun ImeKeyboardKeyBox(
     touchKey: TouchKey,
@@ -271,7 +300,10 @@ private fun ImeKeyboardKeyBox(
     // shade as a pressed key so it reads as "switched on" rather than as a coloured widget.
     val imeController = LocalImeController.current
     val pinyinActive by imeController.pinyin.active.collectAsState()
+    val pinyinComposing by imeController.pinyin.composing.collectAsState()
+    val isRecording = imeController.recorder.isRecording
     val isPinyinKey = touchKey.attrs.id.value == "pinyin"
+    val isSpaceBar = touchKey.isSuitableForSpaceBarDisplayOverride
     val attributes: SnyggQueryAttributes = remember(output, layerId, inputShiftState) {
         buildMap {
             if (output != null) {
@@ -300,6 +332,7 @@ private fun ImeKeyboardKeyBox(
         selector = selector,
         modifier = modifier,
     ) {
+        val onSurface = LocalContentColor.current
         // Green dot in the top-right corner marks the active pinyin mode.
         if (pinyinActive && isPinyinKey) {
             Box(
@@ -311,22 +344,113 @@ private fun ImeKeyboardKeyBox(
                     .background(Color(0xFF34C759)),
             )
         }
-        Row(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .scaleToFitHorizontally(),
-        ) {
-            if (touchKey.shouldOverrideDisplayWithMultiTapKeys) {
-                for ((index, multiTapKey) in multiTapKeys.withIndex()) {
-                    Display3(
-                        modifier = if (touchKey.shouldHighlightPendingMultiTapKey && index == multiTapIndex) {
-                            Modifier.background(Color.Red) // TODO customizable
-                        } else Modifier,
-                        display = multiTapKey.display,
-                    )
+        when {
+            isSpaceBar -> {
+                // Unified spacebar matching T9SpaceKey: `空格 + 🎤` (never "英语")
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    when {
+                        isRecording -> {
+                            Icon(
+                                imageVector = Icons.Filled.Mic,
+                                contentDescription = "松手直出",
+                                tint = Color(0xFFE53935),
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "松手直出",
+                                color = onSurface,
+                                fontSize = 14.dp.toUnifiedFixedSp(),
+                                fontWeight = FontWeight.Normal,
+                                style = UnifiedKeyTextStyle,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        pinyinActive && pinyinComposing.isNotEmpty() -> {
+                            Text(
+                                text = "选词",
+                                color = onSurface.copy(alpha = 0.85f),
+                                fontSize = 14.dp.toUnifiedFixedSp(),
+                                fontWeight = FontWeight.Normal,
+                                style = UnifiedKeyTextStyle,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = "空格",
+                                color = onSurface.copy(alpha = 0.65f),
+                                fontSize = 14.dp.toUnifiedFixedSp(),
+                                fontWeight = FontWeight.Normal,
+                                style = UnifiedKeyTextStyle,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Icon(
+                                imageVector = Icons.Filled.Mic,
+                                contentDescription = "长按语音",
+                                tint = onSurface.copy(alpha = 0.42f),
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
                 }
-            } else {
-                Display3(display)
+            }
+            isPinyinKey -> {
+                // Identical 15dp regular font & weight as T9's `符` and `中` keys
+                Text(
+                    text = "中",
+                    color = onSurface,
+                    fontSize = 15.dp.toUnifiedFixedSp(),
+                    fontWeight = FontWeight.Normal,
+                    style = UnifiedKeyTextStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+            else -> {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .scaleToFitHorizontally(),
+                ) {
+                    if (touchKey.shouldOverrideDisplayWithMultiTapKeys) {
+                        for ((index, multiTapKey) in multiTapKeys.withIndex()) {
+                            Display3(
+                                modifier = if (touchKey.shouldHighlightPendingMultiTapKey && index == multiTapIndex) {
+                                    Modifier.background(Color.Red) // TODO customizable
+                                } else Modifier,
+                                display = multiTapKey.display,
+                            )
+                        }
+                    } else if (display is K3String) {
+                        val label = remember(display) { display.toText() }
+                        // Match T9's clean regular stroke weight & fixed scale across QWERTY keys
+                        val labelDp = when {
+                            label.length == 1 -> 20.dp
+                            else -> 14.dp
+                        }
+                        Text(
+                            text = label,
+                            color = onSurface,
+                            fontSize = labelDp.toUnifiedFixedSp(),
+                            fontWeight = FontWeight.Normal,
+                            style = UnifiedKeyTextStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    } else {
+                        Display3(display)
+                    }
+                }
             }
         }
         if (touchKey.longPressKeyHint != null) {

@@ -451,8 +451,7 @@ private fun T9MainGrid(
             label = if (isComposing) "重输" else "，",
             modifier = Modifier.t9KeyBounds(0.850f, 0.250f, 0.150f, 0.250f, keyMarginHPx, keyMarginVPx),
             isFunctional = true,
-            useSnyggText = !isComposing,
-            fontSize = 15.sp,
+            fontSize = if (isComposing) 15.sp else 20.sp,
             onClick = {
                 onFeedback(InteractionKind.KeyPress)
                 if (isComposing) {
@@ -543,7 +542,7 @@ private fun T9MainGrid(
             label = "。",
             modifier = Modifier.t9KeyBounds(periodX, 0.750f, 0.100f, 0.250f, keyMarginHPx, keyMarginVPx),
             isFunctional = true,
-            useSnyggText = true,
+            fontSize = 20.sp,
             onClick = {
                 onFeedback(InteractionKind.KeyPress)
                 if (isComposing) {
@@ -1111,8 +1110,14 @@ private fun T9LangSwitchKey(
                     .clip(CircleShape)
                     .background(Color(0xFF34C759)),
             )
-            SnyggText(
+            Text(
                 text = "中",
+                color = LocalContentColor.current,
+                fontSize = 15.dp.toFixedSp(),
+                fontWeight = FontWeight.Normal,
+                style = T9CompactTextStyle,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.align(Alignment.Center),
             )
         }
@@ -1290,7 +1295,7 @@ private fun T9SpaceKey(
                         text = label,
                         color = onSurface,
                         fontSize = 14.dp.toFixedSp(),
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.Normal,
                         style = T9CompactTextStyle,
                         maxLines = 1,
                     )
@@ -1299,7 +1304,7 @@ private fun T9SpaceKey(
                         text = "◀ 光标 ▶",
                         color = onSurface,
                         fontSize = 13.dp.toFixedSp(),
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.Normal,
                         style = T9CompactTextStyle,
                         maxLines = 1,
                     )
@@ -1307,8 +1312,8 @@ private fun T9SpaceKey(
                     Text(
                         text = "选词",
                         color = onSurface.copy(alpha = 0.85f),
-                        fontSize = 15.dp.toFixedSp(),
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.dp.toFixedSp(),
+                        fontWeight = FontWeight.Normal,
                         style = T9CompactTextStyle,
                         maxLines = 1,
                     )
@@ -1317,6 +1322,7 @@ private fun T9SpaceKey(
                         text = "空格",
                         color = onSurface.copy(alpha = 0.65f),
                         fontSize = 14.dp.toFixedSp(),
+                        fontWeight = FontWeight.Normal,
                         style = T9CompactTextStyle,
                         maxLines = 1,
                     )
