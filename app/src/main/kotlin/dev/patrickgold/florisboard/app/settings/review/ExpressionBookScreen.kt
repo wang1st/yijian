@@ -128,7 +128,7 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
                 Text(if (!pages.hasAny) "把想说的话，慢慢收进来。" else "没有找到这句表达",
                     fontSize = 23.sp, lineHeight = 32.sp, color = colors.ink)
                 Spacer(Modifier.height(10.dp))
-                Text(if (!pages.hasAny) "用输入法主动翻译后，自然英文会按时间留在这里。"
+                Text(if (!pages.hasAny) "中文输入、语音输入或主动翻译后，地道英语口语与讲解会自动按时间留在这里。"
                     else "试试原来的写法、中文片段，或扩大日期范围。", color = colors.inkMuted)
                 if (query.isNotEmpty() || date.isNotEmpty()) TextButton(onClick = { query = ""; date = "" }) { Text("清除筛选") }
             }
@@ -159,6 +159,9 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
     if (selected != null) ModalBottomSheet(onDismissRequest = { detail = null }, containerColor = colors.paper) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (selected.usage.isNotBlank()) {
+                Text(selected.usage, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.inkMuted)
+            }
             Text(selected.better, fontSize = 26.sp, lineHeight = 36.sp, color = colors.ink)
             Text(selected.translation, fontSize = 16.sp, color = colors.inkMuted)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -171,10 +174,12 @@ fun ExpressionBookScreen(embedded: Boolean = true) {
                 }
             }
             if (selected.why.isNotBlank()) {
-                Text("为什么这样说", fontSize = 13.sp, color = colors.inkMuted)
+                Text("地道表达讲解", fontSize = 13.sp, color = colors.inkMuted)
                 Text(selected.why, fontSize = 16.sp, lineHeight = 25.sp, color = colors.ink)
             }
-            if (selected.original != selected.better) TextButton(onClick = { expanded = !expanded }) { Text("对照原句") }
+            if (selected.original != selected.better && selected.original != selected.translation) {
+                TextButton(onClick = { expanded = !expanded }) { Text("对照原句") }
+            }
             if (expanded) Text(selected.original, fontSize = 16.sp, lineHeight = 25.sp, color = colors.inkMuted)
         }
     }

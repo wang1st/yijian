@@ -771,6 +771,10 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "pinyin__cloud_rerank_enabled",
             default = true,
         )
+        val autoRecordChineseLearning = boolean(
+            key = "pinyin__auto_record_chinese_learning",
+            default = true,
+        )
         val recentSymbols = string(
             key = "pinyin__recent_symbols",
             default = "",

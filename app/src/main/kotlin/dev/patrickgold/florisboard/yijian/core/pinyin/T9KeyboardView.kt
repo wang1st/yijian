@@ -44,6 +44,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
@@ -74,14 +75,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -93,9 +91,11 @@ import androidx.compose.ui.window.Popup
 import dev.patrickgold.florisboard.ime.editor.ImeOptions
 import dev.patrickgold.florisboard.ime.keyboard.FlorisImeSizing
 import dev.patrickgold.florisboard.ime.keyboard3.ImeActions
+import dev.patrickgold.florisboard.ime.keyboard3.ImeIcons
 import dev.patrickgold.florisboard.ime.keyboard3.LocalImeController
 import dev.patrickgold.florisboard.ime.keyboard3.interaction.InteractionKind
 import dev.patrickgold.florisboard.ime.keyboard3.interaction.LocalInteractionController
+import dev.patrickgold.florisboard.ime.keyboard3.ui.Icon3
 import dev.patrickgold.florisboard.ime.theme.FlorisImeUi
 import dev.patrickgold.florisboard.ime.theme.ImeUiAttrs
 import dev.patrickgold.florisboard.ime.theme.putAttr
@@ -106,6 +106,8 @@ import kotlinx.coroutines.launch
 import org.florisboard.lib.snygg.SnyggQueryAttributes
 import org.florisboard.lib.snygg.SnyggSelector
 import org.florisboard.lib.snygg.ui.SnyggBox
+import org.florisboard.lib.snygg.ui.SnyggText
+import org.k3lp.lib.text.K3Descriptor
 import org.k3lp.lib.text.asK3String
 import kotlin.math.abs
 
@@ -363,6 +365,9 @@ private fun T9MainGrid(
     val primaryAttrs: SnyggQueryAttributes = remember {
         buildMap { putAttr(ImeUiAttrs.Output, ImeActions.Translate) }
     }
+    val enterAttrs: SnyggQueryAttributes = remember {
+        buildMap { putAttr(ImeUiAttrs.Output, ImeActions.Enter) }
+    }
 
     val spaceW = if (showTranslationKey) 0.340f else 0.465f
     val periodX = 0.310f + spaceW
@@ -446,7 +451,8 @@ private fun T9MainGrid(
             label = if (isComposing) "重输" else "，",
             modifier = Modifier.t9KeyBounds(0.850f, 0.250f, 0.150f, 0.250f, keyMarginHPx, keyMarginVPx),
             isFunctional = true,
-            fontSize = if (isComposing) 14.sp else 20.sp,
+            useSnyggText = !isComposing,
+            fontSize = 15.sp,
             onClick = {
                 onFeedback(InteractionKind.KeyPress)
                 if (isComposing) {
@@ -461,8 +467,7 @@ private fun T9MainGrid(
             label = if (isComposing) "英文" else "26键",
             modifier = Modifier.t9KeyBounds(0.850f, 0.500f, 0.150f, 0.250f, keyMarginHPx, keyMarginVPx),
             isFunctional = true,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
+            fontSize = 15.sp,
             onClick = {
                 onFeedback(InteractionKind.KeyPress)
                 if (isComposing) {
@@ -473,12 +478,12 @@ private fun T9MainGrid(
             },
         )
 
-        // Row 4 (y = 0.750..1.000): PIXEL-ALIGNED with QWERTY (`qwertz.xml`)!
+        // Row 4 (y = 0.750..1.000): PIXEL-, ICON-, AND FONT-ALIGNED with QWERTY (`qwertz.xml`)!
         T9ActionKey(
             label = "符",
             modifier = Modifier.t9KeyBounds(0.000f, 0.750f, 0.100f, 0.250f, keyMarginHPx, keyMarginVPx),
             isFunctional = true,
-            fontSize = 14.sp,
+            fontSize = 15.sp,
             onClick = {
                 onFeedback(InteractionKind.KeyPress)
                 imeController.pinyin.setSubMode(T9SubMode.SYMBOLS)
@@ -489,7 +494,7 @@ private fun T9MainGrid(
             label = "123",
             modifier = Modifier.t9KeyBounds(0.100f, 0.750f, 0.100f, 0.250f, keyMarginHPx, keyMarginVPx),
             isFunctional = true,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             onClick = {
                 onFeedback(InteractionKind.KeyPress)
                 imeController.pinyin.setSubMode(T9SubMode.NUMERIC)
@@ -538,7 +543,7 @@ private fun T9MainGrid(
             label = "。",
             modifier = Modifier.t9KeyBounds(periodX, 0.750f, 0.100f, 0.250f, keyMarginHPx, keyMarginVPx),
             isFunctional = true,
-            fontSize = 18.sp,
+            useSnyggText = true,
             onClick = {
                 onFeedback(InteractionKind.KeyPress)
                 if (isComposing) {
@@ -555,9 +560,9 @@ private fun T9MainGrid(
         T9ActionKey(
             label = enterLabel,
             modifier = Modifier.t9KeyBounds(enterX, 0.750f, 0.125f, 0.250f, keyMarginHPx, keyMarginVPx),
-            isFunctional = true,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.Medium,
+            attributes = enterAttrs,
+            isFunctional = false,
+            iconDescriptor = ImeIcons.Enter,
             onClick = {
                 onFeedback(InteractionKind.KeyPress)
                 onEnter()
@@ -570,8 +575,7 @@ private fun T9MainGrid(
                 modifier = Modifier.t9KeyBounds(0.875f, 0.750f, 0.125f, 0.250f, keyMarginHPx, keyMarginVPx),
                 attributes = primaryAttrs,
                 isFunctional = false,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
+                iconDescriptor = ImeIcons.Translate,
                 onClick = {
                     onFeedback(InteractionKind.KeyPress)
                     imeController.triggerTranslate()
@@ -844,9 +848,9 @@ private fun T9DigitKey(
                 ) {
                     Text(
                         text = spec.digit.toString(),
-                        color = if (swipeUpActive) onSurface else onSurface.copy(alpha = 0.50f),
+                        color = if (swipeUpActive) onSurface else onSurface.copy(alpha = 0.45f),
                         fontSize = digitDp.toFixedSp(),
-                        fontWeight = if (swipeUpActive) FontWeight.Bold else FontWeight.Normal,
+                        fontWeight = FontWeight.Normal,
                         style = T9CompactTextStyle,
                         maxLines = 1,
                         softWrap = false,
@@ -859,7 +863,8 @@ private fun T9DigitKey(
                         },
                         color = onSurface,
                         fontSize = mainDp.toFixedSp(),
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.Normal,
+                        letterSpacing = 0.4.sp,
                         style = T9CompactTextStyle,
                         maxLines = 1,
                         softWrap = false,
@@ -883,7 +888,7 @@ private fun T9DigitKey(
                         text = spec.digit.toString(),
                         color = LocalContentColor.current,
                         fontSize = 19.dp.toFixedSp(),
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Normal,
                         style = T9CompactTextStyle,
                     )
                 }
@@ -917,7 +922,7 @@ private fun T9DigitKey(
                                     text = opt,
                                     color = onPopup,
                                     fontSize = 17.dp.toFixedSp(),
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                                     style = T9CompactTextStyle,
                                 )
                             }
@@ -947,8 +952,13 @@ private fun T9BackspaceKey(
     val onFeedbackState by rememberUpdatedState(onFeedback)
     var pressed by remember { mutableStateOf(false) }
 
+    val bkspAttrs: SnyggQueryAttributes = remember {
+        buildMap { putAttr(ImeUiAttrs.Output, ImeActions.Backspace) }
+    }
+
     SnyggBox(
         elementName = FlorisImeUi.Key.elementName,
+        attributes = bkspAttrs,
         selector = if (pressed) SnyggSelector.NONE else SnyggSelector.PRESSED,
         modifier = modifier.pointerInput(Unit) {
             awaitEachGesture {
@@ -996,11 +1006,9 @@ private fun T9BackspaceKey(
         },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.Backspace,
-            contentDescription = "删除",
-            tint = LocalContentColor.current,
-            modifier = Modifier.size(21.dp),
+        Icon3(
+            value = ImeIcons.Backspace,
+            attributes = bkspAttrs,
         )
     }
 }
@@ -1012,7 +1020,8 @@ enum class VoiceReleaseAction {
 }
 
 /**
- * Language & layout switch key physically aligned left of Spacebar (matching QWERTY's 中 key):
+ * Language & layout switch key pixel-, font-, and style-identical to QWERTY's `中` key:
+ * - Same `SnyggBox(selector = PRESSED)` + top-right 7dp green active dot + `SnyggText("中")`
  * - Tap: instant 0ms toggle between Chinese and English
  * - Long press: popup 3-mode picker (`9键` | `26键` | `英文`)
  */
@@ -1034,11 +1043,15 @@ private fun T9LangSwitchKey(
     var longPressActive by remember { mutableStateOf(false) }
     var selectedIdx by remember { mutableIntStateOf(1) } // 0=9键, 1=26键, 2=英文
     val options = remember { listOf("9键", "26键", "英文") }
+    val pinyinAttrs: SnyggQueryAttributes = remember {
+        buildMap { putAttr(ImeUiAttrs.Output, ImeActions.TogglePinyin) }
+    }
 
     Box(modifier = modifier) {
         SnyggBox(
             elementName = FlorisImeUi.Key.elementName,
-            selector = if (pressed) SnyggSelector.NONE else SnyggSelector.PRESSED,
+            attributes = pinyinAttrs,
+            selector = SnyggSelector.PRESSED,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -1088,34 +1101,20 @@ private fun T9LangSwitchKey(
                         }
                     }
                 },
-            contentAlignment = Alignment.Center,
         ) {
-            val onSurface = LocalContentColor.current
-            BoxWithConstraints(
+            // Identical 7dp green active dot in top-right corner as ImeKeyboardKeyBox's 中 key.
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 1.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                val mainDp = 13.5f
-                    .coerceAtMost(maxHeight.value * 0.42f)
-                    .coerceAtMost(maxWidth.value * 0.36f)
-                    .coerceAtLeast(10f).dp
-                val subDp = (mainDp.value * 0.78f).coerceAtLeast(8.5f).dp
-                Text(
-                    text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = onSurface, fontWeight = FontWeight.Bold, fontSize = mainDp.toFixedSp())) {
-                            append("中")
-                        }
-                        withStyle(SpanStyle(color = onSurface.copy(alpha = 0.48f), fontWeight = FontWeight.Normal, fontSize = subDp.toFixedSp())) {
-                            append("/英")
-                        }
-                    },
-                    style = T9CompactTextStyle,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = 4.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF34C759)),
+            )
+            SnyggText(
+                text = "中",
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
 
         if (longPressActive) {
@@ -1382,9 +1381,11 @@ private fun T9ActionKey(
     modifier: Modifier,
     attributes: SnyggQueryAttributes = emptyMap(),
     isFunctional: Boolean = false,
+    useSnyggText: Boolean = false,
     fontSize: TextUnit = 15.sp,
     fontWeight: FontWeight = FontWeight.Normal,
     icon: ImageVector? = null,
+    iconDescriptor: K3Descriptor? = null,
     onClick: () -> Unit,
 ) {
     val onClickState by rememberUpdatedState(onClick)
@@ -1422,37 +1423,49 @@ private fun T9ActionKey(
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = LocalContentColor.current,
-                modifier = Modifier.size(20.dp),
-            )
-        } else {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 1.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                val estUnits = label.sumOf { if (it.code > 0x7F) 1.0 else 0.62 }.toFloat().coerceAtLeast(1f)
-                val widthCap = ((maxWidth.value - 2f) / estUnits).coerceAtLeast(9.5f)
-                val targetDp = fontSize.value
-                    .coerceAtMost(maxHeight.value * 0.46f)
-                    .coerceAtMost(widthCap)
-                    .coerceAtLeast(9.5f).dp
-                Text(
-                    text = label,
-                    color = LocalContentColor.current,
-                    fontSize = targetDp.toFixedSp(),
-                    fontWeight = fontWeight,
-                    style = T9CompactTextStyle,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Clip,
+        when {
+            iconDescriptor != null -> {
+                Icon3(
+                    value = iconDescriptor,
+                    attributes = attributes,
                 )
+            }
+            icon != null -> {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = LocalContentColor.current,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            useSnyggText -> {
+                SnyggText(text = label)
+            }
+            else -> {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 1.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val estUnits = label.sumOf { if (it.code > 0x7F) 1.0 else 0.62 }.toFloat().coerceAtLeast(1f)
+                    val widthCap = ((maxWidth.value - 2f) / estUnits).coerceAtLeast(9.5f)
+                    val targetDp = fontSize.value
+                        .coerceAtMost(maxHeight.value * 0.46f)
+                        .coerceAtMost(widthCap)
+                        .coerceAtLeast(9.5f).dp
+                    Text(
+                        text = label,
+                        color = LocalContentColor.current,
+                        fontSize = targetDp.toFixedSp(),
+                        fontWeight = fontWeight,
+                        style = T9CompactTextStyle,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
+                    )
+                }
             }
         }
     }

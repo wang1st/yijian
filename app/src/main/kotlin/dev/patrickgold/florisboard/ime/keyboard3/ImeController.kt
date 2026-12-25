@@ -206,6 +206,7 @@ class ImeController(
             val deleted = before.substring(deleteStart)
             if (deleted.isEmpty()) return@updateStateBlocking
             if (ic.deleteSurroundingText(deleted.length, 0)) {
+                translationManager.clearChineseUtteranceBuffer()
                 _undoDeletedText.value = deleted
                 undoDeletedJob?.cancel()
                 undoDeletedJob = scope.launch {
@@ -257,7 +258,9 @@ class ImeController(
                     state.editor.sendDownUpKeyEvent(KeyEvent.KEYCODE_DPAD_LEFT)
                 }
             } else {
-                emitTextDirect(punct.asK3String())
+                if (emitTextDirect(punct.asK3String())) {
+                    observeChineseText(punct)
+                }
             }
         }
     }
@@ -637,6 +640,7 @@ class ImeController(
                     }
                 }
                 else -> {
+                    translationManager.flushChineseUtterance(state, minCjk = 3)
                     translationManager.resetEditor()
                     pinyin.onEditorChanged()
                 }
@@ -781,9 +785,20 @@ class ImeController(
                 flogDebug { "DEDUPLICATED!!1" }
                 return
             }
-            resetContent(newSelection, state.editor.getSurroundingText(50, 10))
+            val surrounding = state.editor.getSurroundingText(50, 10)
+            if (newSelection.start == 0 && newSelection.end == 0 && surrounding.textBefore.isEmpty()) {
+                // Host app cleared the input box (e.g. tapping WeChat's green Send button):
+                // flush any typed Chinese sentence into the background learning recorder.
+                translationManager.flushChineseUtterance(state, minCjk = 2)
+            }
+            resetContent(newSelection, surrounding)
             expectedContentQueue.push(state.content)
             translationManager.invalidateStaleRequest(state.editor)
+        }
+
+        /** Feeds committed Chinese text into the silent background spoken-English learning log. */
+        fun observeChineseText(text: String) {
+            translationManager.observeChineseInput(text, state)
         }
 
         override fun emit(value: K3StringOrDescriptor) {
@@ -1029,6 +1044,7 @@ class ImeController(
 
         override fun emitBackspace() {
             if (pinyin.onBackspace()) return
+            translationManager.observeChineseBackspace()
             translationManager.observeBackspace(this)
             if (state.model.transforms.byType.isEmpty()) {
                 // The editor owns selection, grapheme boundaries and cross-paragraph deletion.
@@ -1043,6 +1059,7 @@ class ImeController(
         override fun emitEnter() {
             if (pinyin.onEnter(this)) return
             pinyin.clearPredictions()
+            translationManager.flushChineseUtterance(state, minCjk = 2)
             val info = state.editor.info
             val action = info.imeOptions.action
             if (info.imeOptions.flagNoEnterAction || info.inputAttributes.flagTextMultiLine ||
@@ -1283,6 +1300,7 @@ class ImeController(
         }
 
         fun handleFinishInputView(@Suppress("UNUSED_PARAMETER") finishingInput: Boolean = true) {
+            translationManager.flushChineseUtterance(state, minCjk = 3)
             if (hasInlineComposing.compareAndSet(true, false)) {
                 runCatching { state.editor.currentIc()?.finishComposingText() }
             }

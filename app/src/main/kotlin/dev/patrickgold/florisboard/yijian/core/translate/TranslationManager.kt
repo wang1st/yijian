@@ -396,7 +396,14 @@ class TranslationManager(
                     }
                     voiceStatus.value = null
                     val committed = emitTextDirect(polished.asK3String())
-                    if (!committed) {
+                    if (committed) {
+                        enqueuePassiveLearning(
+                            utterance = polished,
+                            sourceTag = "语音输入",
+                            state = state,
+                            minCjk = 2,
+                        )
+                    } else {
                         buffer.setLength(0)
                         buffer.append(polished)
                         preeditText.value = polished
@@ -418,6 +425,220 @@ class TranslationManager(
                 recorder.reset()
             }
         }
+    }
+
+    // ---- Passive learning capture for Chinese typing & direct voice -----------------
+
+    private val chineseBufferLock = Any()
+    private val chineseUtteranceBuffer = StringBuilder()
+    @Volatile
+    private var chineseIdleFlushJob: kotlinx.coroutines.Job? = null
+    private val recentRecordedUtterances = LinkedHashSet<String>()
+
+    private fun canRecordPassiveLearning(state: ImeState): Boolean {
+        if (!prefs.pinyin.autoRecordChineseLearning.get()) return false
+        if (state.flags.isIncognitoMode) return false
+        if (prefs.translation.apiKey.get().isBlank() || prefs.translation.baseUrl.get().isBlank()) return false
+        val info = state.editor.info
+        if (info.isRawInputEditor) return false
+        if (info.packageName == FlorisApplication.getHack().packageName) return false
+        return when (info.inputAttributes.variation) {
+            InputAttributes.Variation.PASSWORD,
+            InputAttributes.Variation.VISIBLE_PASSWORD,
+            InputAttributes.Variation.WEB_PASSWORD,
+            InputAttributes.Variation.EMAIL_ADDRESS,
+            InputAttributes.Variation.WEB_EMAIL_ADDRESS,
+            InputAttributes.Variation.URI -> false
+            else -> true
+        }
+    }
+
+    /**
+     * Observes committed Chinese text/punctuation from 9-key T9 or 26-key Pinyin and batches it
+     * into complete utterances for silent background English-idiom study logging.
+     */
+    fun observeChineseInput(text: String, state: ImeState) {
+        if (text.isEmpty()) return
+        if (!canRecordPassiveLearning(state)) {
+            clearChineseUtteranceBuffer()
+            return
+        }
+        var shouldFlushNow = false
+        synchronized(chineseBufferLock) {
+            if (chineseUtteranceBuffer.length + text.length > 320) {
+                shouldFlushNow = true
+            }
+            chineseUtteranceBuffer.append(text)
+            val last = text.last()
+            if (last == '。' || last == '！' || last == '？' || last == '\n' || last == '!' || last == '?') {
+                shouldFlushNow = true
+            }
+        }
+        if (shouldFlushNow) {
+            flushChineseUtterance(state, minCjk = 2)
+        } else {
+            chineseIdleFlushJob?.cancel()
+            chineseIdleFlushJob = scope.launch {
+                kotlinx.coroutines.delay(3_500L)
+                flushChineseUtterance(imeController.snapshotState(), minCjk = 3)
+            }
+        }
+    }
+
+    /** Removes the last buffered character when the user backspaces committed Chinese text. */
+    fun observeChineseBackspace() {
+        synchronized(chineseBufferLock) {
+            if (chineseUtteranceBuffer.isNotEmpty()) {
+                chineseUtteranceBuffer.deleteCharAt(chineseUtteranceBuffer.length - 1)
+                if (chineseUtteranceBuffer.isEmpty()) {
+                    chineseIdleFlushJob?.cancel()
+                    chineseIdleFlushJob = null
+                }
+            }
+        }
+    }
+
+    fun clearChineseUtteranceBuffer() {
+        synchronized(chineseBufferLock) {
+            chineseUtteranceBuffer.setLength(0)
+            chineseIdleFlushJob?.cancel()
+            chineseIdleFlushJob = null
+        }
+    }
+
+    /** Flushes any accumulated Chinese sentence (on Enter, Send, punctuation, or editor close). */
+    fun flushChineseUtterance(state: ImeState, minCjk: Int = 2) {
+        val raw = synchronized(chineseBufferLock) {
+            chineseIdleFlushJob?.cancel()
+            chineseIdleFlushJob = null
+            if (chineseUtteranceBuffer.isEmpty()) return
+            val s = chineseUtteranceBuffer.toString()
+            chineseUtteranceBuffer.setLength(0)
+            s
+        }
+        enqueuePassiveLearning(utterance = raw, sourceTag = "中文输入", state = state, minCjk = minCjk)
+    }
+
+    private fun normalizeUtteranceKey(text: String): String =
+        text.trim().lowercase().replace(Regex("[\\s，。！？、；：,.!?;:\"'“”‘’（）()]+"), "")
+
+    private fun markUtteranceRecorded(text: String): Boolean {
+        val key = normalizeUtteranceKey(text)
+        if (key.isEmpty()) return false
+        synchronized(recentRecordedUtterances) {
+            if (key in recentRecordedUtterances) return false
+            if (recentRecordedUtterances.size >= 40) {
+                recentRecordedUtterances.iterator().let { it.next(); it.remove() }
+            }
+            recentRecordedUtterances.add(key)
+            return true
+        }
+    }
+
+    private fun enqueuePassiveLearning(
+        utterance: String,
+        sourceTag: String,
+        state: ImeState,
+        minCjk: Int,
+    ) {
+        if (!canRecordPassiveLearning(state)) return
+        val cleaned = utterance.trim().trim('，', '、', ',', ' ')
+        if (cleaned.length < 2 || cleaned.length > MAX_TRANSLATE_CHARS) return
+        val cjkCount = cleaned.count { it.code in 0x3400..0x9FFF || it.code in 0xF900..0xFAFF }
+        val latinWords = cleaned.split(Regex("\\s+")).count { token ->
+            token.count { it in 'a'..'z' || it in 'A'..'Z' } >= 2
+        }
+        val qualifies = cjkCount >= minCjk || (sourceTag == "语音输入" && latinWords >= 2)
+        if (!qualifies) return
+        if (!markUtteranceRecorded(cleaned)) return
+
+        val recordedAt = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val lesson = generateSpokenEnglishLessonBlocking(cleaned, sourceTag) ?: return@launch
+                val usageTag = if (lesson.keyPhrase.isNotBlank()) {
+                    "$sourceTag · ${lesson.keyPhrase}"
+                } else {
+                    sourceTag
+                }
+                val noteBody = buildString {
+                    if (lesson.keyPhrase.isNotBlank()) {
+                        append("核心表达：").append(lesson.keyPhrase).append('\n')
+                    }
+                    append(lesson.explanation)
+                }.trim()
+                teacher.record(
+                    original = lesson.chinese,
+                    corrected = lesson.spokenEnglish,
+                    translation = lesson.chinese,
+                    corrections = emptyList(),
+                    note = "[$sourceTag] $noteBody",
+                    timestamp = recordedAt,
+                    usage = usageTag,
+                )
+            }.onFailure { e ->
+                flogError { "yijian passive learning ($sourceTag): ${e.message}" }
+            }
+        }
+    }
+
+    private data class SpokenEnglishLesson(
+        val spokenEnglish: String,
+        val chinese: String,
+        val explanation: String,
+        val keyPhrase: String,
+    )
+
+    private fun generateSpokenEnglishLessonBlocking(utterance: String, sourceTag: String): SpokenEnglishLesson? {
+        val baseUrl = prefs.translation.baseUrl.get().trimEnd('/')
+        val apiKey = prefs.translation.apiKey.get()
+        if (baseUrl.isBlank() || apiKey.isBlank()) return null
+        val model = prefs.translation.model.get()
+
+        val systemPrompt = """你是「咕咕输入法」的私人英语口语老师。用户刚才通过「$sourceTag」输入了一句话，请为他的英语学习记录生成最地道的日常英语口语表达与实用讲解。
+要求：
+1. spoken_english：给出母语者在日常聊天/真实生活里最地道、最自然的一句英语口语表达（口语优先，拒绝中式直译和生硬书面语，完整保留原意与语气）。
+2. chinese：整理好这句话通顺自然的中文原意（去除口头禅或残缺标点，不篡改原意）。
+3. key_phrase：提取这句里最值得记住的 1~2 个核心英文搭配或高频短语（如 "grab a bite"、"on the same page"），没有可留空。
+4. explanation：用简洁易懂的中文写 2~3 句实用讲解：
+   - 拆解为什么母语者这样说（核心动词/搭配/语境语气）
+   - 点出常见的中式直译避坑点，或顺带补充 1 个同义日常口语说法。
+
+严格只输出 JSON，不要输出任何其他内容：
+{"spoken_english":"...","chinese":"...","key_phrase":"...","explanation":"..."}"""
+
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", systemPrompt))
+            .put(JSONObject().put("role", "user").put("content", utterance))
+
+        val body = JSONObject()
+            .put("model", model)
+            .put("messages", messages)
+            .put("temperature", 0.25)
+            .put("max_tokens", 520)
+            .put("response_format", JSONObject().put("type", "json_object"))
+            .put("thinking", JSONObject().put("type", "disabled"))
+
+        val respText = postChat(baseUrl, apiKey, body)
+        val content = JSONObject(respText)
+            .getJSONArray("choices")
+            .getJSONObject(0)
+            .getJSONObject("message")
+            .optString("content", "")
+            .trim()
+        if (content.isBlank()) return null
+        val jo = JSONObject(content)
+        val english = jo.optString("spoken_english").trim()
+        val chinese = jo.optString("chinese").trim().ifBlank { utterance }
+        val explanation = jo.optString("explanation").trim()
+        val keyPhrase = jo.optString("key_phrase").trim()
+        if (english.isBlank()) return null
+        return SpokenEnglishLesson(
+            spokenEnglish = english,
+            chinese = chinese,
+            explanation = explanation.ifBlank { "地道日常口语表达：$english" },
+            keyPhrase = keyPhrase,
+        )
     }
 
     /** Fast lightweight LLM cleanup for spoken ASR output (removes 嗯/啊/那个 and adds punctuation). */
@@ -639,6 +860,8 @@ class TranslationManager(
             setError(str(R.string.yijian__nothing_to_translate))
             return
         }
+        clearChineseUtteranceBuffer()
+        markUtteranceRecorded(raw)
         val prefix = window.before.dropLast(raw.length)
         val range = TranslationRange(window.start - raw.length, raw, prefix.takeLast(CONTEXT_CHARS),
             ic.getTextAfterCursor(CONTEXT_CHARS, 0)?.toString()?.take(CONTEXT_CHARS))
@@ -1013,7 +1236,7 @@ corrected 字段仍给出完全规范的英文（含正确大小写和标点）�
   · 口语优先：宁可给 I really like it，也不要给 I am very fond of it 这类正确但少有人说的书面表达。
   · 同一意思有多种说法时，挑日常对话里出现最多的那个。
 即：中文看 translations，英文看 corrected。两者必须在说同一件事。
-中文输入时不要为语言本身挑错，corrections 只针对他写的英文部分。
+中文输入时不要为语言本身挑错，corrections 只针对他写的英文部分；但请在 note 里用 1~2 句中文简洁讲解为什么 corrected 这句英语口语最地道（点出核心搭配或常见中式直译避坑点），方便他记入学习记录。
 
 严格只输出 JSON，不要输出任何其他内容：
 {"corrected":"...","translations":["..."],"corrections":[{"tag":"语法","wrong":"...","right":"...","why":"..."}],"note":"..."}"""

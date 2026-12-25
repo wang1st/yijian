@@ -48,7 +48,11 @@ data class PracticeEntry(
 ) {
     /** Number of English words, used for the report threshold. */
     val wordCount: Int
-        get() = original.split(Regex("\\s+")).count { it.any { c -> c.isLetter() } }
+        get() {
+            val hasLatinOriginal = original.any { it in 'a'..'z' || it in 'A'..'Z' }
+            val source = if (hasLatinOriginal) original else corrected
+            return source.split(Regex("\\s+")).count { it.any { c -> c.isLetter() } }
+        }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("ts", timestamp)
@@ -185,6 +189,7 @@ class EnglishTeacher {
         corrections: List<CorrectionItem>,
         note: String,
         timestamp: Long = System.currentTimeMillis(),
+        usage: String = "",
     ) {
         if (original.isBlank()) return
         val entry = PracticeEntry(
@@ -200,7 +205,7 @@ class EnglishTeacher {
         scope.launch {
           recordMutex.withLock {
             val historyEntry = dev.patrickgold.florisboard.yijian.learner.expressions.Expression(
-                entry.original,entry.corrected,entry.translation,entry.note,"",entry.timestamp)
+                entry.original,entry.corrected,entry.translation,entry.note,usage,entry.timestamp)
             val history = dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.shared
             if(history.isDeleted(dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.id(historyEntry))) return@withLock
             runCatching {
@@ -209,9 +214,7 @@ class EnglishTeacher {
 
             // Always derive the total from what is actually on disk, so the counter can never
             // drift from the stored records.
-            dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.shared.append(
-                dev.patrickgold.florisboard.yijian.learner.expressions.Expression(
-                    entry.original,entry.corrected,entry.translation,entry.note,"",entry.timestamp))
+            dev.patrickgold.florisboard.yijian.learner.expressions.ExpressionHistory.shared.append(historyEntry)
             val total = readEntries().sumOf { it.wordCount }
             pendingWordCount.value = total
 

@@ -34,12 +34,12 @@ fun PinyinScreen() {
     ) { contentPadding ->
         ScrollableScreenColumn(contentPadding) {
             SegmentedListColumn(title = "输入习惯与智能增强") {
-                val count = 4
+                val count = 5
                 SwitchPreference(
                     prefs.pinyin.chineseLayoutT9,
                     shapes = ListItemDefaults.segmentedShapes(0, count),
                     title = "中文默认使用九宫格",
-                    summary = "开启为九宫格拼音，关闭为 26 键全键盘拼音（也可长按「中/英」键随时切换）",
+                    summary = "开启为九宫格拼音，关闭为 26 键全键盘拼音（也可长按「中」键随时切换）",
                 )
                 SwitchPreference(
                     prefs.pinyin.voiceDirectCommit,
@@ -48,14 +48,20 @@ fun PinyinScreen() {
                     summary = "长按空格说话松手后自动去口癖加标点并直接输入；左滑松手可切换为英文翻译学习",
                 )
                 SwitchPreference(
-                    prefs.pinyin.inlineComposingEnabled,
+                    prefs.pinyin.autoRecordChineseLearning,
                     shapes = ListItemDefaults.segmentedShapes(2, count),
+                    title = "中文与语音自动记入学习记录",
+                    summary = "后台静默整理你输入的中文和语音，生成地道英语口语表达与讲解，存入「我的表达」与学习报告",
+                )
+                SwitchPreference(
+                    prefs.pinyin.inlineComposingEnabled,
+                    shapes = ListItemDefaults.segmentedShapes(3, count),
                     title = "输入框内联实时预览",
-                    summary = "打字时把首选词实时带下划线预览到输入框中，视线无需频繁低头看键盘",
+                    summary = "打字时把首选词实时带下划线预览到输入框中（部分 App 兼容性不同，默认关闭）",
                 )
                 SwitchPreference(
                     prefs.pinyin.cloudRerankEnabled,
-                    shapes = ListItemDefaults.segmentedShapes(3, count),
+                    shapes = ListItemDefaults.segmentedShapes(4, count),
                     title = "云端语境智能重排",
                     summary = "长句输入时异步结合上下文给出更精准的云端候选词，不阻塞本地毫秒级首选",
                 )

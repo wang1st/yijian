@@ -82,10 +82,21 @@ internal fun SwipeExpressionRow(entry: Expression, onOpen: () -> Unit, onDeleted
                 Spacer(Modifier.height(7.dp))
                 Text(entry.translation,fontSize = 15.sp,lineHeight = 23.sp,color = colors.inkMuted)
             }
-            if(entry.timestamp > 0) {
+            if (entry.timestamp > 0 || entry.usage.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
-                Text(Instant.ofEpochMilli(entry.timestamp).atZone(ZoneId.systemDefault())
-                    .format(DateTimeFormatter.ofPattern("HH:mm")),fontSize = 12.sp,color = colors.inkMuted)
+                val meta = buildString {
+                    if (entry.timestamp > 0) {
+                        append(
+                            Instant.ofEpochMilli(entry.timestamp).atZone(ZoneId.systemDefault())
+                                .format(DateTimeFormatter.ofPattern("HH:mm")),
+                        )
+                    }
+                    if (entry.usage.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(entry.usage)
+                    }
+                }
+                Text(meta, fontSize = 12.sp, color = colors.inkMuted)
             }
             if(error) Text("删除未完成，请再试一次。",color = colors.negative,fontSize = 13.sp)
         }
