@@ -147,6 +147,14 @@ class ImeWindowController(
     }
 
     /**
+     * Height in pixels of any temporary overlay auxiliary panel (such as the voice/translation
+     * panel) that should visually cover the bottom of the app without shrinking [contentTopInsets]
+     * and triggering host app fullscreen/composer resets (e.g. Gemini).
+     */
+    val activeOverlayPanelHeightPx: StateFlow<Int>
+        field = MutableStateFlow(0)
+
+    /**
      * Updates the active root window insets. Should be called exclusively by [ImeRootWindow].
      */
     fun updateRootInsets(newInsets: ImeInsets.Root) {
@@ -158,6 +166,16 @@ class ImeWindowController(
      */
     fun updateWindowInsets(newInsets: ImeInsets.Window) {
         activeWindowInsets.value = newInsets
+    }
+
+    /**
+     * Updates the temporary overlay panel height in pixels.
+     */
+    fun updateOverlayPanelHeightPx(heightPx: Int) {
+        val clamped = heightPx.coerceAtLeast(0)
+        if (activeOverlayPanelHeightPx.value != clamped) {
+            activeOverlayPanelHeightPx.value = clamped
+        }
     }
 
     /**
@@ -214,7 +232,14 @@ class ImeWindowController(
 
         when (windowSpec) {
             is ImeWindowSpec.Fixed -> {
-                outInsets.contentTopInsets = windowBounds.top
+                val overlayH = activeOverlayPanelHeightPx.value
+                val rootHeight = (rootBounds.bottom - rootBounds.top).coerceAtLeast(0)
+                val maxSafeContentHeight = (rootHeight * 0.55f).toInt()
+                val minSafeContentTop = rootBounds.bottom - maxSafeContentHeight
+                val contentTop = (windowBounds.top + overlayH)
+                    .coerceAtLeast(minSafeContentTop)
+                    .coerceIn(windowBounds.top, rootBounds.bottom)
+                outInsets.contentTopInsets = contentTop
                 outInsets.visibleTopInsets = windowBounds.top
             }
             is ImeWindowSpec.Floating -> {

@@ -46,8 +46,17 @@ open class ImeEditor(
         it >= 0 && it == info.base.initialSelEnd
     }
 
+    /**
+     * Resolves the live [InputConnection] from [dev.patrickgold.florisboard.FlorisImeService] when
+     * active, falling back to the snapshot [WeakReference] (used in unit tests).
+     */
+    fun currentIc(): InputConnection? {
+        if (this === Disconnected) return null
+        return dev.patrickgold.florisboard.FlorisImeService.currentInputConnection() ?: ic.get()
+    }
+
     fun getSurroundingText(charsBefore: Int, charsAfter: Int): K3SurroundingText {
-        val ic = ic.get() ?: return K3SurroundingText.Empty
+        val ic = currentIc() ?: return K3SurroundingText.Empty
         // TODO maybe use eet for getSurroundingText??
 //        val eet = ic.getExtractedText(
 //            ExtractedTextRequest().apply {
@@ -80,7 +89,7 @@ open class ImeEditor(
         newSelection: K3TextRange,
         newComposition: K3TextRange?,
     ) {
-        val ic = ic.get() ?: return
+        val ic = currentIc() ?: return
         ic.beginBatchEdit()
         ic.setComposingRegion(range.first, range.last + 1)
         ic.commitText(text, 1)
@@ -90,27 +99,27 @@ open class ImeEditor(
     }
 
     fun deleteSurroundingText(charsBefore: Int, charsAfter: Int) {
-        val ic = ic.get() ?: return
+        val ic = currentIc() ?: return
         ic.deleteSurroundingText(charsBefore, charsAfter)
     }
 
     fun performClipboardCopy(): Boolean {
-        val ic = ic.get() ?: return false
+        val ic = currentIc() ?: return false
         return ic.performContextMenuAction(android.R.id.copy)
     }
 
     fun performClipboardCut(): Boolean {
-        val ic = ic.get() ?: return false
+        val ic = currentIc() ?: return false
         return ic.performContextMenuAction(android.R.id.cut)
     }
 
     fun performClipboardPaste(): Boolean {
-        val ic = ic.get() ?: return false
+        val ic = currentIc() ?: return false
         return ic.performContextMenuAction(android.R.id.paste)
     }
 
     fun performClipboardPasteMedia(item: ClipboardItem): Boolean {
-        val ic = ic.get() ?: return false
+        val ic = currentIc() ?: return false
         val uri = item.uri ?: return false
         val mimeTypes = item.mimeTypes
         val id = ContentUris.parseId(uri)
@@ -128,7 +137,7 @@ open class ImeEditor(
     }
 
     fun performSelectAll(): Boolean {
-        val ic = ic.get() ?: return false
+        val ic = currentIc() ?: return false
         ic.finishComposingText()
         return if (info.isRawInputEditor) {
             sendDownUpKeyEvent(KeyEvent.KEYCODE_A, meta(ctrl = true))
@@ -170,7 +179,7 @@ open class ImeEditor(
     }
 
     fun performEditorAction(action: ImeOptions.Action) {
-        val ic = ic.get() ?: return
+        val ic = currentIc() ?: return
         ic.performEditorAction(action.toInt())
     }
 
@@ -213,7 +222,7 @@ open class ImeEditor(
     }
 
     fun sendDownUpKeyEvent(keyCode: Int, metaState: Int = 0): Boolean {
-        val ic = ic.get() ?: return false
+        val ic = currentIc() ?: return false
         val downTime = SystemClock.uptimeMillis()
         ic.sendDownKeyEvent(keyCode, metaState, downTime)
         val upTime = SystemClock.uptimeMillis()
@@ -222,7 +231,7 @@ open class ImeEditor(
     }
 
     override fun setComposition(newComposition: K3TextRange?) {
-        val ic = ic.get() ?: return
+        val ic = currentIc() ?: return
         if (newComposition == null || newComposition.isCollapsed()) {
             ic.finishComposingText()
         } else {

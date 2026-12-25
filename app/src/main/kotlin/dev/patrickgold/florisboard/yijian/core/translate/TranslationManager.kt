@@ -111,6 +111,30 @@ class TranslationManager(
         clearBuffer()
     }
 
+    /**
+     * True when there is an active voice recording/transcription or an uncommitted voice draft
+     * (`range == null`) that has not yet been inserted into the host editor.
+     */
+    fun hasUncommittedVoiceDraft(): Boolean {
+        if (recorder.isRecording || voiceBusy.value) return true
+        if (buffer.isNotEmpty() || preeditText.value.isNotEmpty()) return true
+        if (candidates.value.any { it.range == null }) return true
+        if (status.value == Status.TRANSLATING && pendingRange == null) return true
+        return false
+    }
+
+    /**
+     * Clears state tied to character offsets in the previous editor while preserving any
+     * uncommitted voice draft (`range == null`) across editor swaps within the same app.
+     */
+    fun resetEditorBoundOnly() {
+        accepted.clear()
+        clearUndo()
+        if (pendingRange != null) {
+            dismissRequest()
+        }
+    }
+
     fun resetEditor() {
         dismissRequest()
         accepted.clear()
@@ -121,7 +145,7 @@ class TranslationManager(
     /** Pasted text and other external edits shift the editor; drop candidates that no longer match. */
     fun invalidateStaleRequest(editor: ImeEditor) {
         val range = pendingRange ?: return
-        val window = editor.ic.get()?.translationWindow(editor.reportedCaret) ?: return
+        val window = editor.currentIc()?.translationWindow(editor.reportedCaret) ?: return
         if (!window.matchesSource(range)) dismissRequest()
     }
 
@@ -220,12 +244,22 @@ class TranslationManager(
         setStatus(Status.IDLE)
     }
 
-    /** Commits the buffered English as-is into the target editor (user dismissed the panel). */
-    fun commitBufferAsRaw(scope: ImeController.UpdateImeStateScope) {
-        if (buffer.isEmpty()) return
+    /**
+     * Commits the buffered text into the target editor (user dismissed the panel or tapped raw).
+     * Returns true when committed (or empty); returns false and preserves the text with a copy
+     * fallback if the target editor's InputConnection rejected the commit.
+     */
+    fun commitBufferAsRaw(scope: ImeController.UpdateImeStateScope): Boolean {
+        if (buffer.isEmpty()) return true
         val text = buffer.toString()
-        clearBuffer()
-        scope.emitTextDirect(text.asK3String())
+        val ok = scope.emitTextDirect(text.asK3String())
+        if (ok) {
+            clearBuffer()
+        } else {
+            translationToCopy.value = text
+            setError("未能写入输入框，请重新点一下输入框后重试，或点击下方复制。")
+        }
+        return ok
     }
 
     /**
@@ -336,12 +370,16 @@ class TranslationManager(
                     return@launch
                 }
                 imeController.updateState {
-                    if (ticket != requestId || state.editor !== editor || !preeditActive(state)) return@updateState
+                    val sameApp = editor.info.packageName != null &&
+                        state.editor.info.packageName == editor.info.packageName
+                    if (ticket != requestId || (state.editor !== editor && !sameApp) || !preeditActive(state)) {
+                        return@updateState
+                    }
                     dismissRequest()
                     buffer.append(said)
                     preeditText.value = said
                     voiceStatus.value = null
-                    val context = editor.getSurroundingText(300, 0).textBefore.takeLast(200)
+                    val context = state.editor.getSurroundingText(300, 0).textBefore.takeLast(200)
                     translateSentence(said, context, range = null)
                 }
             } catch (e: SpeechException) {
@@ -402,7 +440,7 @@ class TranslationManager(
             setError(str(R.string.yijian__translation_disabled_here))
             return
         }
-        val ic = state.editor.ic.get()
+        val ic = state.editor.currentIc()
         val window = ic?.translationWindow(state.editor.reportedCaret)
         if (ic == null || window == null || window.selected.isNotEmpty()) {
             dismissRequest()

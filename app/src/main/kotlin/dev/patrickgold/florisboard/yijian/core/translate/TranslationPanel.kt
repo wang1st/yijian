@@ -43,6 +43,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import dev.patrickgold.florisboard.R
 import androidx.compose.ui.semantics.contentDescription
@@ -74,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.patrickgold.florisboard.ime.keyboard3.LocalImeController
 import dev.patrickgold.florisboard.ime.nlp.SuggestionCandidate
+import dev.patrickgold.florisboard.ime.window.LocalWindowController
 import dev.patrickgold.florisboard.yijian.core.pinyin.T9Candidate
 import dev.patrickgold.florisboard.yijian.core.pinyin.T9SubMode
 import org.k3lp.lib.text.asK3String
@@ -99,6 +102,7 @@ private fun errorColor(): Color = if (isSystemInDarkTheme()) Color(0xFFF2B8B5) e
 @Composable
 fun TranslationPanel() {
     val imeController = LocalImeController.current
+    val windowController = LocalWindowController.current
 
     val imeState by imeController.activeState.collectAsState()
     val preedit by imeController.translationPreedit.collectAsState()
@@ -132,11 +136,28 @@ fun TranslationPanel() {
     val translating = status == TranslationManager.Status.TRANSLATING
     val showMain = !(candidates.isEmpty() && preedit.isEmpty() && voiceMsg == null && !recording &&
         !hasError && !translating && undoable == null && lastLesson == null)
+    val isTranslationOverlay = !showPinyin && showMain
+
+    LaunchedEffect(isTranslationOverlay) {
+        if (!isTranslationOverlay) {
+            windowController.updateOverlayPanelHeightPx(0)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            windowController.updateOverlayPanelHeightPx(0)
+        }
+    }
 
     // Animating the height keeps the whole keyboard from jumping when the panel
     // appears or disappears.
     AnimatedVisibility(
         visible = showPinyin || showMain,
+        modifier = Modifier.onGloballyPositioned { coords ->
+            windowController.updateOverlayPanelHeightPx(
+                if (isTranslationOverlay) coords.size.height else 0,
+            )
+        },
         enter = expandVertically(animationSpec = tween(150)) + fadeIn(animationSpec = tween(150)),
         exit = shrinkVertically(animationSpec = tween(150)) + fadeOut(animationSpec = tween(150)),
     ) {
@@ -248,7 +269,7 @@ private fun TranslationPanelContent(
         modifier = Modifier
             .fillMaxWidth()
             .background(onSurface.copy(alpha = 0.06f))
-            .heightIn(max = 440.dp),
+            .heightIn(max = 300.dp),
     ) {
         // 3dp accent bar marking this region as the translation surface
         Box(

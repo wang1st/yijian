@@ -340,15 +340,67 @@ class ImeController(
         return UpdateImeStateScope(state)
     }
 
+    private var lastEditorPackageName: String? = null
+    private var lastEditorFieldId: Int = -1
+
     inner class UpdateImeStateScope(
         state: ImeState,
     ) : UpdateStateScope<ImeState, ImeEditor>(state) {
+        /**
+         * Called on `InputMethodService.onStartInput` so `state.editor` always holds the live
+         * `InputConnection` even when an app restarts or swaps input without firing `onStartInputView`.
+         */
+        fun handleStartInput(
+            ic: WeakReference<InputConnection>,
+            info: FlorisEditorInfo,
+            restarting: Boolean,
+        ) {
+            val prevPkg = lastEditorPackageName
+            val samePackage = prevPkg != null && prevPkg == info.packageName
+            if (!restarting && prevPkg != null && !samePackage) {
+                translationManager.resetEditor()
+                pinyin.onEditorChanged()
+            }
+            lastEditorPackageName = info.packageName
+            lastEditorFieldId = info.base.fieldId
+            state = state.copy(editor = ImeEditor(ic, info))
+        }
+
         fun handleStartInputView(
             ic: WeakReference<InputConnection>,
             info: FlorisEditorInfo,
+            restarting: Boolean = false,
         ) {
-            translationManager.resetEditor()
-            pinyin.onEditorChanged()
+            val prevPkg = lastEditorPackageName
+            val samePackage = prevPkg != null && prevPkg == info.packageName
+            val sameField = samePackage && lastEditorFieldId == info.base.fieldId
+
+            when {
+                restarting || sameField -> {
+                    // Same editor restarted or re-laid-out: keep active voice/translation & T9 state.
+                    if (!restarting && !translationManager.hasUncommittedVoiceDraft()) {
+                        translationManager.resetEditorBoundOnly()
+                    }
+                }
+                samePackage -> {
+                    // Same app swapped from compact input pill to expanded input box (e.g. Gemini):
+                    // preserve uncommitted voice drafts and active T9 composing so user never re-types.
+                    if (translationManager.hasUncommittedVoiceDraft()) {
+                        translationManager.resetEditorBoundOnly()
+                    } else {
+                        translationManager.resetEditor()
+                    }
+                    if (!pinyin.isComposing) {
+                        pinyin.onEditorChanged()
+                    }
+                }
+                else -> {
+                    translationManager.resetEditor()
+                    pinyin.onEditorChanged()
+                }
+            }
+            lastEditorPackageName = info.packageName
+            lastEditorFieldId = info.base.fieldId
             val newTouchLayerId: K3LayerId
             val keyVariation: KeyVariation
             when (info.inputAttributes.type) {
@@ -448,7 +500,7 @@ class ImeController(
         }
 
         fun handleUpdateSelection(newSelection: K3TextRange) {
-            if (newSelection.min < 0 || state.editor.ic.get() == null) return
+            if (newSelection.min < 0 || state.editor.currentIc() == null) return
             state.editor.reportedCaret = newSelection.start.takeIf { newSelection.isCollapsed() }
             val content = expectedContentQueue.popUntilOrNull { it.selection == newSelection }
             if (content != null) {
@@ -496,13 +548,15 @@ class ImeController(
         /**
          * Commits text straight into the target editor, bypassing the yijian pre-edit buffer.
          * Used for the translation results themselves and for raw-buffer flushes.
+         * Returns true when the commit succeeded.
          */
-        fun emitTextDirect(value: K3String) {
+        fun emitTextDirect(value: K3String): Boolean {
             if (state.model.transforms.byType.isEmpty()) {
                 // The bundled layout emits literal text. k3's general transform path
                 // rewrites the whole input context, which document editors can append anew.
                 val text = java.text.Normalizer.normalize(value.toText(), java.text.Normalizer.Form.NFC)
-                if (state.editor.ic.get()?.commitText(text, 1) != true) return
+                val ic = state.editor.currentIc() ?: return false
+                if (!ic.commitText(text, 1)) return false
                 val content = state.content
                 val surrounding = content.surroundingText.copy(
                     textBefore = (content.surroundingText.textBefore + text).takeLast(50),
@@ -520,15 +574,17 @@ class ImeController(
             }
             expectedContentQueue.push(state.content)
             reevaluateInputShiftState()
+            return true
         }
 
         /**
-         * Commits the raw buffered English into the editor (panel dismissed without picking a
-         * translation). No-op when the buffer is empty.
+         * Commits the raw buffered text into the editor (panel dismissed without picking a
+         * translation). Preserves the buffer with a copy fallback if the editor rejected the commit.
          */
         fun translationCommitBufferAsRaw() {
-            translationManager.commitBufferAsRaw(this)
-            translationClearAll()
+            if (translationManager.commitBufferAsRaw(this)) {
+                translationClearAll()
+            }
         }
 
         /**
@@ -756,7 +812,11 @@ class ImeController(
             val translation = candidate.text.toString()
             if (range == null) {
                 // Only voice drafts have no editor text to replace.
-                emitTextDirect(translation.asK3String())
+                if (!emitTextDirect(translation.asK3String())) {
+                    translationManager.translationToCopy.value = translation
+                    translationManager.setError("未能写入输入框，请重新点一下输入框后重试，或点击下方复制。")
+                    return
+                }
             } else {
                 if (!replaceAndRefresh(range, translation)) {
                     translationManager.dismissRequest()
@@ -769,7 +829,7 @@ class ImeController(
                 val expectedEnd = state.editor.reportedCaret?.takeIf { it == range.end }?.let {
                     it - range.text.length + translation.length
                 }
-                val after = state.editor.ic.get()?.translationWindow(expectedEnd)
+                val after = state.editor.currentIc()?.translationWindow(expectedEnd)
                 val inserted = if (after != null && after.before.endsWith(translation) && after.selected.isEmpty()) {
                     range.copy(start = after.start - translation.length, text = translation)
                 } else {
@@ -783,7 +843,7 @@ class ImeController(
         }
 
         private fun replaceAndRefresh(range: TranslationRange, replacement: String): Boolean {
-            val ic = state.editor.ic.get() ?: return false
+            val ic = state.editor.currentIc() ?: return false
             // Do not feed a surrounding-text offset back into k3 as an absolute selection.
             // The host's next selection update supplies the new position.
             expectedContentQueue.clear()
@@ -923,8 +983,12 @@ class ImeController(
             reevaluateInputShiftState()
         }
 
-        fun handleFinishInputView() {
-            translationManager.resetEditor()
+        fun handleFinishInputView(@Suppress("UNUSED_PARAMETER") finishingInput: Boolean = true) {
+            if (translationManager.hasUncommittedVoiceDraft()) {
+                translationManager.resetEditorBoundOnly()
+            } else {
+                translationManager.resetEditor()
+            }
             resetContent()
             state = state.copy(editor = ImeEditor.Disconnected)
             expectedContentQueue.clear()

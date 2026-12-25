@@ -357,6 +357,11 @@ class FlorisImeService : LifecycleInputMethodService() {
         flogInfo { "info=${info?.debugSummarize()} restarting=$restarting" }
         super.onStartInput(info, restarting)
         if (info == null) return
+        val ic = WeakReference(currentInputConnection)
+        val editorInfo = FlorisEditorInfo.wrap(info)
+        imeController.updateStateBlocking {
+            handleStartInput(ic, editorInfo, restarting)
+        }
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -367,7 +372,7 @@ class FlorisImeService : LifecycleInputMethodService() {
         val ic = WeakReference(currentInputConnection)
         val editorInfo = FlorisEditorInfo.wrap(info)
         imeController.updateStateBlocking {
-            handleStartInputView(ic, editorInfo)
+            handleStartInputView(ic, editorInfo, restarting)
         }
     }
 
@@ -407,7 +412,7 @@ class FlorisImeService : LifecycleInputMethodService() {
         super.onFinishInputView(finishingInput)
         currentInputConnection?.requestCursorUpdates(0)
         imeController.updateStateBlocking {
-            handleFinishInputView()
+            handleFinishInputView(finishingInput)
         }
     }
 
@@ -456,6 +461,10 @@ class FlorisImeService : LifecycleInputMethodService() {
     }
 
     override fun onUpdateExtractingVisibility(info: EditorInfo?) {
+        if (resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE) {
+            isExtractViewShown = false
+            return
+        }
         when (prefs.keyboard.landscapeInputUiMode.get()) {
             LandscapeInputUiMode.DYNAMICALLY_SHOW -> super.onUpdateExtractingVisibility(info)
             LandscapeInputUiMode.NEVER_SHOW -> isExtractViewShown = false
