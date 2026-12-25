@@ -111,6 +111,39 @@ class UserWordFrequency(private val storageFile: File? = null) {
         scheduleSave()
     }
 
+    /** Removes [word] from personal frequency counts and learned phrases (long-press delete). */
+    fun forgetWord(word: String) {
+        if (word.isEmpty()) return
+        wordCounts.remove(word)
+        wordRecency.remove(word)
+        synchronized(learnedByT9) {
+            val iter = learnedByT9.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                entry.value.removeAll { it.word == word }
+                if (entry.value.isEmpty()) iter.remove()
+            }
+        }
+        bigrams.remove(word)
+        for (map in bigrams.values) {
+            map.remove(word)
+        }
+        scheduleSave()
+    }
+
+    /** Strongly promotes [word] in personal ranking (long-press pin-to-top). */
+    fun pinWordToTop(word: String, syllablePinyin: String = "") {
+        if (word.isEmpty()) return
+        val now = System.currentTimeMillis()
+        wordCounts.merge(word, 25) { old, inc -> (old + inc).coerceAtMost(10_000) }
+        wordRecency[word] = now
+        if (word.length in 2..12 && syllablePinyin.isNotEmpty()) {
+            recordSelection(word = word, syllablePinyin = syllablePinyin, learnPhrase = true)
+            return
+        }
+        scheduleSave()
+    }
+
     /** Returns learned user phrases whose compact T9 digits equal [digits]. */
     fun learnedPhrasesFor(digits: String): List<LearnedPhrase> {
         synchronized(learnedByT9) {

@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +30,13 @@ import kotlinx.coroutines.launch
 import org.k3lp.lib.text.asK3String
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
+
+/** Configuration snapshot for optional asynchronous cloud context reranking. */
+data class CloudRerankConfig(
+    val baseUrl: String,
+    val apiKey: String,
+    val model: String,
+)
 
 /** Active sub-panel inside the 9-key T9 keyboard. */
 enum class T9SubMode {
@@ -40,6 +48,7 @@ enum class T9SubMode {
 
 /** Symbol categories for the 9-key symbol panel. */
 enum class T9SymbolCategory(val label: String) {
+    RECENT("最近"),
     COMMON("常用"),
     ENGLISH("英文"),
     MATH("数学"),
@@ -54,6 +63,8 @@ enum class T9SymbolCategory(val label: String) {
  * - Left-column pinyin syllable pinning (`pinnedSyllables` + `leadingSyllables`)
  * - Progressive step-by-step word selection (`consumedDigits`) + compound phrase self-learning
  * - Offline contextual next-word predictions (联想词) after committing
+ * - Debounced async cloud context reranking for long sentences
+ * - Native inline composing preview callback (`onComposingPreviewChanged`)
  * - Sub-panel switching (9-key Pinyin, 123 Numeric, categorized Symbols, expanded Candidate grid)
  * - Backwards-compatible 26-key full pinyin letter input (`onLetter`)
  */
@@ -72,6 +83,19 @@ class PinyinInput internal constructor(
     private val queryGen = AtomicLong(0L)
     @Volatile
     private var queryJob: Job? = null
+    @Volatile
+    private var cloudJob: Job? = null
+    @Volatile
+    private var suppressComposingCallback = false
+
+    /** Optional hook returning recent text before the editor cursor for offline/cloud context. */
+    var contextBeforeProvider: (() -> String)? = null
+
+    /** Optional hook returning cloud rerank API config (null when disabled or unconfigured). */
+    var cloudConfigProvider: (() -> CloudRerankConfig?)? = null
+
+    /** Optional hook invoked when inline composing preview text changes (empty string clears it). */
+    var onComposingPreviewChanged: ((String) -> Unit)? = null
 
     /** True once the binary pinyin dictionary has finished loading into RAM. */
     val engineReady: StateFlow<Boolean> get() = engine.ready
@@ -354,10 +378,24 @@ class PinyinInput internal constructor(
         _lastCommittedWord.value = ""
     }
 
+    private fun notifyComposingPreview(text: String) {
+        if (!suppressComposingCallback) {
+            onComposingPreviewChanged?.invoke(text)
+        }
+    }
+
+    private fun emitCurrentComposingPreview() {
+        val preview = t9Candidates.value.firstOrNull()?.word
+            ?: composing.value.ifEmpty { rawDigits.value }
+        notifyComposingPreview(preview)
+    }
+
     private fun clearComposingOnly() {
         queryGen.incrementAndGet()
         queryJob?.cancel()
         queryJob = null
+        cloudJob?.cancel()
+        cloudJob = null
         rawDigits.value = ""
         composing.value = ""
         bestRawLatin.value = ""
@@ -370,6 +408,7 @@ class PinyinInput internal constructor(
             subMode.value = T9SubMode.PINYIN
             singleCharFilter.value = false
         }
+        notifyComposingPreview("")
     }
 
     private fun clearAllState() {
@@ -380,16 +419,70 @@ class PinyinInput internal constructor(
         singleCharFilter.value = false
     }
 
+    /** Removes a candidate from personal frequency/phrase memory and refreshes candidates. */
+    fun forgetCandidate(word: String) {
+        if (word.isEmpty()) return
+        userFreq.forgetWord(word)
+        if (active.value && isComposing) {
+            refresh()
+        }
+    }
+
+    /** Pins a candidate to the top of personal ranking and refreshes candidates. */
+    fun pinCandidate(cand: T9Candidate) {
+        if (cand.word.isEmpty()) return
+        userFreq.pinWordToTop(cand.word, cand.pinyin)
+        if (active.value && isComposing) {
+            refresh()
+        }
+    }
+
     private fun refresh() {
         if (t9Mode.value) refreshT9() else refresh26Key()
     }
 
+    private fun enrichMacroCandidates(raw: String, base: List<T9Candidate>): List<T9Candidate> {
+        val pure = raw.filter { T9KeyMap.isT9Digit(it) }
+        val extras = when (pure) {
+            "77", "7474" -> { // rq / riqi -> today's date
+                val now = java.util.Calendar.getInstance()
+                val y = now.get(java.util.Calendar.YEAR)
+                val m = now.get(java.util.Calendar.MONTH) + 1
+                val d = now.get(java.util.Calendar.DAY_OF_MONTH)
+                listOf(
+                    T9Candidate("${y}年${m}月${d}日", "ri'qi", pure.length, isExactFull = true),
+                    T9Candidate("%04d-%02d-%02d".format(y, m, d), "ri'qi", pure.length, isExactFull = true),
+                )
+            }
+            "75", "7445426" -> { // sj / shijian -> current time
+                val now = java.util.Calendar.getInstance()
+                val h = now.get(java.util.Calendar.HOUR_OF_DAY)
+                val min = now.get(java.util.Calendar.MINUTE)
+                listOf(
+                    T9Candidate("%02d:%02d".format(h, min), "shi'jian", pure.length, isExactFull = true),
+                )
+            }
+            else -> emptyList()
+        }
+        if (extras.isEmpty()) return base
+        // Insert after the top 2 normal dictionary candidates so normal words (e.g. 手机/日期) stay #1.
+        val insertAt = minOf(2, base.size)
+        val out = ArrayList<T9Candidate>(base.size + extras.size)
+        out.addAll(base.subList(0, insertAt))
+        out.addAll(extras)
+        out.addAll(base.subList(insertAt, base.size))
+        return out
+    }
+
     private fun applyT9Result(raw: String, result: T9QueryResult) {
-        t9Candidates.value = result.candidates
-        candidates.value = result.candidates.map { it.word }
+        val enriched = enrichMacroCandidates(raw, result.candidates)
+        t9Candidates.value = enriched
+        candidates.value = enriched.map { it.word }
         leadingSyllables.value = result.leadingSyllables
-        composing.value = result.displayPinyin.ifEmpty { raw }
+        val display = result.displayPinyin.ifEmpty { raw }
+        composing.value = display
         bestRawLatin.value = result.bestRawLatin.ifEmpty { raw }
+        notifyComposingPreview(enriched.firstOrNull()?.word ?: display)
     }
 
     private fun refreshT9() {
@@ -400,8 +493,11 @@ class PinyinInput internal constructor(
         }
         val pins = pinnedSyllables.value
         val fuzzy = fuzzyConfig.value
+        val ctxBefore = contextBeforeProvider?.invoke().orEmpty()
         val gen = queryGen.incrementAndGet()
         queryJob?.cancel()
+        cloudJob?.cancel()
+        cloudJob = null
 
         if (!asyncQueries) {
             val result = engine.queryT9(
@@ -410,6 +506,7 @@ class PinyinInput internal constructor(
                 limit = 120,
                 userFreq = userFreq,
                 fuzzyConfig = fuzzy,
+                contextBefore = ctxBefore,
             )
             applyT9Result(raw, result)
             return
@@ -426,10 +523,64 @@ class PinyinInput internal constructor(
                 limit = 120,
                 userFreq = userFreq,
                 fuzzyConfig = fuzzy,
+                contextBefore = ctxBefore,
             )
             if (queryGen.get() == gen && rawDigits.value == raw) {
                 applyT9Result(raw, result)
+                maybeLaunchCloudRerank(gen, raw, result, ctxBefore)
             }
+        }
+    }
+
+    /**
+     * Launches a debounced (180ms) async cloud context rerank for long T9 sequences (>= 6 digits).
+     * Never blocks local 1ms typing and inserts the cloud result at index 1 so Spacebar #1 stays stable.
+     */
+    private fun maybeLaunchCloudRerank(
+        gen: Long,
+        raw: String,
+        localResult: T9QueryResult,
+        ctxBefore: String,
+    ) {
+        val pure = raw.filter { T9KeyMap.isT9Digit(it) }
+        if (pure.length < 6) return
+        val cfg = cloudConfigProvider?.invoke() ?: return
+        if (cfg.apiKey.isBlank() || cfg.baseUrl.isBlank()) return
+        val localTop = t9Candidates.value.take(3).map { it.word }
+        val hint = localResult.displayPinyin.ifEmpty { raw }
+
+        cloudJob?.cancel()
+        cloudJob = scope.launch(Dispatchers.IO) {
+            delay(180L)
+            if (queryGen.get() != gen || rawDigits.value != raw) return@launch
+            val cloudWord = CloudPinyinReranker.fetchContextualCandidate(
+                baseUrl = cfg.baseUrl,
+                apiKey = cfg.apiKey,
+                model = cfg.model,
+                rawDigits = pure,
+                pinyinHint = hint,
+                localTopCandidates = localTop,
+                contextBefore = ctxBefore,
+            ) ?: return@launch
+            if (queryGen.get() != gen || rawDigits.value != raw) return@launch
+            val current = t9Candidates.value
+            if (current.any { it.word == cloudWord }) return@launch
+            val cloudCand = T9Candidate(
+                word = cloudWord,
+                pinyin = hint,
+                consumedDigits = pure.length,
+                isSentence = true,
+                isExactFull = true,
+                isCloud = true,
+            )
+            val insertIdx = minOf(1, current.size)
+            val updated = ArrayList<T9Candidate>(current.size + 1).apply {
+                addAll(current.subList(0, insertIdx))
+                add(cloudCand)
+                addAll(current.subList(insertIdx, current.size))
+            }
+            t9Candidates.value = updated
+            candidates.value = updated.map { it.word }
         }
     }
 
@@ -438,12 +589,15 @@ class PinyinInput internal constructor(
         val fuzzy = fuzzyConfig.value
         val gen = queryGen.incrementAndGet()
         queryJob?.cancel()
+        cloudJob?.cancel()
+        cloudJob = null
 
         if (!asyncQueries) {
             val list = if (q.isEmpty()) engine.commonCharacters() else engine.query(q, fuzzyConfig = fuzzy)
             candidates.value = list
             t9Candidates.value = list.map { T9Candidate(word = it, pinyin = q, consumedDigits = q.length) }
             bestRawLatin.value = q
+            notifyComposingPreview(list.firstOrNull() ?: q)
             return
         }
 
@@ -453,6 +607,7 @@ class PinyinInput internal constructor(
             if (queryGen.get() == gen && composing.value == q) {
                 candidates.value = list
                 t9Candidates.value = list.map { T9Candidate(word = it, pinyin = q, consumedDigits = q.length) }
+                notifyComposingPreview(list.firstOrNull() ?: q)
             }
         }
     }
@@ -567,8 +722,16 @@ class PinyinInput internal constructor(
         scope: ImeController.UpdateImeStateScope,
         incognito: Boolean = false,
     ) {
-        val text = applyCandidateSelection(candidate, incognito)
+        suppressComposingCallback = true
+        val text = try {
+            applyCandidateSelection(candidate, incognito)
+        } finally {
+            suppressComposingCallback = false
+        }
         scope.emitTextDirect(text.asK3String())
+        if (isComposing) {
+            emitCurrentComposingPreview()
+        }
     }
 
     /** Backwards-compatible commit by plain word string. */
@@ -593,12 +756,15 @@ class PinyinInput internal constructor(
                 queryGen.incrementAndGet()
                 queryJob?.cancel()
                 queryJob = null
+                cloudJob?.cancel()
+                cloudJob = null
                 val result = engine.queryT9(
                     rawDigits = raw,
                     pinnedSyllables = pinnedSyllables.value,
                     limit = 120,
                     userFreq = userFreq,
                     fuzzyConfig = fuzzyConfig.value,
+                    contextBefore = contextBeforeProvider?.invoke().orEmpty(),
                 )
                 applyT9Result(raw, result)
             }

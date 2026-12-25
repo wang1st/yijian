@@ -29,10 +29,38 @@ fun PinyinScreen() {
     val prefs by FlorisPreferenceStore
 
     FlorisScreenNg(
-        title = "中文拼音与模糊音",
+        title = "中文拼音与智能输入",
         previewFieldVisible = true,
     ) { contentPadding ->
         ScrollableScreenColumn(contentPadding) {
+            SegmentedListColumn(title = "输入习惯与智能增强") {
+                val count = 4
+                SwitchPreference(
+                    prefs.pinyin.chineseLayoutT9,
+                    shapes = ListItemDefaults.segmentedShapes(0, count),
+                    title = "中文默认使用九宫格",
+                    summary = "开启为九宫格拼音，关闭为 26 键全键盘拼音（也可长按「中/英」键随时切换）",
+                )
+                SwitchPreference(
+                    prefs.pinyin.voiceDirectCommit,
+                    shapes = ListItemDefaults.segmentedShapes(1, count),
+                    title = "语音默认顺滑直出上屏",
+                    summary = "长按空格说话松手后自动去口癖加标点并直接输入；左滑松手可切换为英文翻译学习",
+                )
+                SwitchPreference(
+                    prefs.pinyin.inlineComposingEnabled,
+                    shapes = ListItemDefaults.segmentedShapes(2, count),
+                    title = "输入框内联实时预览",
+                    summary = "打字时把首选词实时带下划线预览到输入框中，视线无需频繁低头看键盘",
+                )
+                SwitchPreference(
+                    prefs.pinyin.cloudRerankEnabled,
+                    shapes = ListItemDefaults.segmentedShapes(3, count),
+                    title = "云端语境智能重排",
+                    summary = "长句输入时异步结合上下文给出更精准的云端候选词，不阻塞本地毫秒级首选",
+                )
+            }
+
             SegmentedListColumn(title = "模糊拼音总开关") {
                 SwitchPreference(
                     prefs.pinyin.fuzzyEnabled,

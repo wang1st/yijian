@@ -41,6 +41,7 @@ import kotlin.math.ln
  * @property isSentence True when assembled by the Viterbi whole-sentence decoder.
  * @property isExactFull True when this candidate matches the entire active digit sequence.
  * @property isPrediction True when this is a contextual next-word prediction (联想词).
+ * @property isCloud True when this candidate came from the asynchronous cloud context reranker.
  */
 data class T9Candidate(
     val word: String,
@@ -49,6 +50,7 @@ data class T9Candidate(
     val isSentence: Boolean = false,
     val isExactFull: Boolean = false,
     val isPrediction: Boolean = false,
+    val isCloud: Boolean = false,
 )
 
 /**
@@ -347,6 +349,29 @@ class PinyinEngine private constructor(
             val start = nextValStrOffsets[valIdx]
             val end = nextValStrOffsets[valIdx + 1]
             return String(nextValBytes, start, end - start, Charsets.UTF_8)
+        }
+
+        /**
+         * Returns the rank (0..15) if [word] is a known next-word continuation after [prefix]
+         * in Section 5, or a weaker prefix rank (8..23) if [word] starts with a predicted char,
+         * or -1 if no bigram signal exists.
+         */
+        fun nextWordRank(prefix: String, word: String): Int {
+            if (prefix.isEmpty() || word.isEmpty() || nextKeyCount == 0) return -1
+            val grp = findNextWordGroup(prefix)
+            if (grp < 0) return -1
+            val vStart = nextValGroupOffsets[grp]
+            val vEnd = nextValGroupOffsets[grp + 1]
+            val firstChar = word[0]
+            var partialRank = -1
+            for (k in vStart until vEnd) {
+                val cand = decodeNextWord(k)
+                if (cand == word) return k - vStart
+                if (partialRank < 0 && cand.isNotEmpty() && (word.startsWith(cand) || cand[0] == firstChar)) {
+                    partialRank = (k - vStart) + 8
+                }
+            }
+            return partialRank
         }
     }
 
@@ -1126,14 +1151,55 @@ class PinyinEngine private constructor(
     }
 
     /**
+     * Offline bigram bonus combining user personal bigram memory and Section 5 next-word index
+     * (zero extra RAM). Skips instantly when [prevText] does not end with a CJK character.
+     */
+    private fun bigramBonus(
+        prevText: String,
+        word: String,
+        index: BinaryIndex,
+        userFreq: UserWordFrequency?,
+    ): Double {
+        if (prevText.isEmpty() || word.isEmpty()) return 0.0
+        val lastCh = prevText[prevText.length - 1]
+        if (lastCh.code < 0x4E00) return 0.0
+        var bonus = 0.0
+        if (userFreq != null) {
+            val userNext = userFreq.predictNext(prevText, limit = 8)
+            for ((uWord, count) in userNext) {
+                if (uWord == word) {
+                    bonus = maxOf(bonus, 2.2 + ln((count + 1).toDouble()) * 0.4)
+                    break
+                }
+            }
+        }
+        if (prevText.length >= 2) {
+            val r2 = index.nextWordRank(prevText.takeLast(2), word)
+            if (r2 in 0..7) {
+                bonus = maxOf(bonus, 1.8 - r2 * 0.14)
+            } else if (r2 >= 8) {
+                bonus = maxOf(bonus, 0.7)
+            }
+        }
+        val r1 = index.nextWordRank(prevText.takeLast(1), word)
+        if (r1 in 0..7) {
+            bonus = maxOf(bonus, 1.1 - r1 * 0.09)
+        } else if (r1 >= 8) {
+            bonus = maxOf(bonus, 0.4)
+        }
+        return bonus
+    }
+
+    /**
      * Viterbi beam search decoding arbitrary-length T9 digit sequences into full sentences,
-     * using incremental Long keys and binary search with zero substring allocations in the hot loop.
+     * using incremental Long keys, offline bigram context, and binary search.
      */
     private fun decodeSentenceBeam(
         parsed: ParsedT9Input,
         index: BinaryIndex,
         userFreq: UserWordFrequency?,
         fuzzyCache: FuzzyDigitCache?,
+        contextBefore: String = "",
     ): List<Pair<T9Candidate, Double>> {
         val digits = parsed.digits
         val n = digits.length
@@ -1185,12 +1251,14 @@ class PinyinEngine private constructor(
                         val boost = if (hasUserBoosts) userFreq.boostFor(lp.word) else 0
                         val gain = wordTransitionScore(lp.word.length, 80_000 + lp.count * 40_000, boost)
                         for (prev in beam) {
+                            val prevCtx = if (prev.text.isEmpty()) contextBefore else prev.text
+                            val bg = bigramBonus(prevCtx, lp.word, index, userFreq)
                             pushNode(
                                 end,
                                 BeamNode(
                                     text = prev.text + lp.word,
                                     pinyin = if (prev.pinyin.isEmpty()) lp.syllablePinyin else "${prev.pinyin}'${lp.syllablePinyin}",
-                                    score = prev.score + gain,
+                                    score = prev.score + gain + bg,
                                     segments = prev.segments + 1,
                                 ),
                             )
@@ -1219,12 +1287,14 @@ class PinyinEngine private constructor(
                         val py = index.decodePinyin(i)
                         val gain = wordTransitionScore(index.wordCharCount(i), index.freqs[i], boost)
                         for (prev in beam) {
+                            val prevCtx = if (prev.text.isEmpty()) contextBefore else prev.text
+                            val bg = bigramBonus(prevCtx, word, index, userFreq)
                             pushNode(
                                 end,
                                 BeamNode(
                                     text = prev.text + word,
                                     pinyin = if (prev.pinyin.isEmpty()) py else "${prev.pinyin}'$py",
-                                    score = prev.score + gain,
+                                    score = prev.score + gain + bg,
                                     segments = prev.segments + 1,
                                 ),
                             )
@@ -1249,12 +1319,14 @@ class PinyinEngine private constructor(
                                 val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
                                 val gain = wordTransitionScore(1, index.freqs[eIdx], boost, penalty = FUZZY_SYLLABLE_PENALTY)
                                 for (prev in beam) {
+                                    val prevCtx = if (prev.text.isEmpty()) contextBefore else prev.text
+                                    val bg = bigramBonus(prevCtx, word, index, userFreq)
                                     pushNode(
                                         end,
                                         BeamNode(
                                             text = prev.text + word,
                                             pinyin = if (prev.pinyin.isEmpty()) py else "${prev.pinyin}'$py",
-                                            score = prev.score + gain,
+                                            score = prev.score + gain + bg,
                                             segments = prev.segments + 1,
                                         ),
                                     )
@@ -1285,12 +1357,14 @@ class PinyinEngine private constructor(
                                 cohesionScale = 0.0,
                             )
                             for (prev in beam) {
+                                val prevCtx = if (prev.text.isEmpty()) contextBefore else prev.text
+                                val bg = bigramBonus(prevCtx, word, index, userFreq)
                                 pushNode(
                                     end,
                                     BeamNode(
                                         text = prev.text + word,
                                         pinyin = if (prev.pinyin.isEmpty()) py else "${prev.pinyin}'$py",
-                                        score = prev.score + gain,
+                                        score = prev.score + gain + bg,
                                         segments = prev.segments + 1,
                                     ),
                                 )
@@ -1339,12 +1413,14 @@ class PinyinEngine private constructor(
                         val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
                         val gain = wordTransitionScore(1, index.freqs[eIdx], boost, penalty = PREFIX_PENALTY)
                         for (prev in beam) {
+                            val prevCtx = if (prev.text.isEmpty()) contextBefore else prev.text
+                            val bg = bigramBonus(prevCtx, word, index, userFreq)
                             pushNode(
                                 n,
                                 BeamNode(
                                     text = prev.text + word,
                                     pinyin = if (prev.pinyin.isEmpty()) py else "${prev.pinyin}'$py",
-                                    score = prev.score + gain,
+                                    score = prev.score + gain + bg,
                                     segments = prev.segments + 1,
                                 ),
                             )
@@ -1367,7 +1443,7 @@ class PinyinEngine private constructor(
 
     /**
      * Queries the T9 engine for [rawDigits] (digits `'2'..'9'` plus optional `'\''` separators)
-     * with optional [pinnedSyllables] and [fuzzyConfig].
+     * with optional [pinnedSyllables], [fuzzyConfig], and preceding editor [contextBefore].
      */
     fun queryT9(
         rawDigits: String,
@@ -1375,6 +1451,7 @@ class PinyinEngine private constructor(
         limit: Int = 80,
         userFreq: UserWordFrequency? = null,
         fuzzyConfig: FuzzyPinyinConfig = FuzzyPinyinConfig.Disabled,
+        contextBefore: String = "",
     ): T9QueryResult {
         if (rawDigits.isEmpty()) return T9QueryResult.Empty
         val index = indexRef.get() ?: run {
@@ -1387,6 +1464,7 @@ class PinyinEngine private constructor(
         val n = digits.length
         if (n == 0) return T9QueryResult.Empty
 
+        val cleanContext = contextBefore.trimEnd().takeLast(8)
         val hasUserBoosts = userFreq != null && userFreq.hasWordBoosts
         val fuzzyCache = getFuzzyCache(fuzzyConfig, index)
         val scored = LinkedHashMap<String, Pair<T9Candidate, Double>>(limit * 2)
@@ -1460,6 +1538,7 @@ class PinyinEngine private constructor(
         } else {
             exactLo
         }
+        var bestExactMultiFreq = 0
         if (exactLo < exactHi) {
             var matched = 0
             for (i in exactLo until exactHi) {
@@ -1469,14 +1548,23 @@ class PinyinEngine private constructor(
                 if (matched >= 80 && boost == 0) {
                     if (!hasUserBoosts) break else continue
                 }
-                val effFreq = index.freqs[i].toLong() + boost.toLong()
+                val rawFreq = index.freqs[i]
+                val effFreq = rawFreq.toLong() + boost.toLong()
                 val wordLen = index.wordCharCount(i)
+                if (wordLen >= 2 && rawFreq > bestExactMultiFreq) {
+                    bestExactMultiFreq = rawFreq
+                }
                 val bonus = when {
                     wordLen == 1 -> 95.0
                     effFreq < 20L -> 94.0
                     else -> 96.2
                 }
-                val s = bonus + ln(effFreq.toDouble() + 1.0)
+                val ctxBonus = if (cleanContext.isNotEmpty()) {
+                    bigramBonus(cleanContext, word, index, userFreq)
+                } else {
+                    0.0
+                }
+                val s = bonus + ln(effFreq.toDouble() + 1.0) + ctxBonus
                 offer(T9Candidate(word, index.decodePinyin(i), n, isExactFull = true), s)
                 recordSyllableSupportEntry(i, s)
                 matched++
@@ -1503,8 +1591,54 @@ class PinyinEngine private constructor(
             }
         }
 
-        // 3. Viterbi whole-sentence beam decoding
-        val beamResults = decodeSentenceBeam(parsed, index, userFreq, fuzzyCache)
+        // 2c. Seamless mixed EN/ZH vocabulary directly in 9-key (e.g. "436464" -> Gemini, "2467" -> BIOS)
+        if (parsed.effectivePinned.isEmpty() && !parsed.hasForcedBreaks) {
+            for (enWord in T9MixedEnglishLexicon.exactMatches(digits)) {
+                val boost = if (hasUserBoosts) userFreq.boostFor(enWord.display) else 0
+                val s = 98.5 + (enWord.weight - 70) * 0.38 + ln(boost.toDouble() + 1.0)
+                offer(T9Candidate(enWord.display, enWord.display.lowercase(), n, isExactFull = true), s)
+            }
+            if (n in 3..10 && !parsed.trailingSep) {
+                for (enWord in T9MixedEnglishLexicon.prefixMatches(digits, limit = 3)) {
+                    val extra = enWord.digits.length - n
+                    val boost = if (hasUserBoosts) userFreq.boostFor(enWord.display) else 0
+                    val base = if (n >= 4) 97.2 else 92.5
+                    val s = base + (enWord.weight - 70) * 0.30 - extra * 0.7 + ln(boost.toDouble() + 1.0)
+                    offer(T9Candidate(enWord.display, enWord.display.lowercase(), n), s)
+                }
+            }
+        }
+
+        // 2d. 1-key spatial neighbor typo correction (pure Long arithmetic, zero String allocs)
+        //     Activates when no strong multi-char exact match was found (e.g. "64425" -> 你好).
+        if (n in 4..12 && bestExactMultiFreq < 5_000 &&
+            parsed.effectivePinned.isEmpty() && !parsed.hasForcedBreaks && fullKey >= 0L
+        ) {
+            for (pos in 0 until n) {
+                val origDigit = digits[pos]
+                val neighbors = T9KeyMap.adjacentDigits(origDigit)
+                if (neighbors.isEmpty()) continue
+                val placeValue = POW10[MAX_T9_DIGITS - 1 - pos]
+                for (k in 0 until neighbors.length) {
+                    val adj = neighbors[k]
+                    val altKey = fullKey + (adj - origDigit) * placeValue
+                    val aLo = lowerBoundLong(index.t9Keys, altKey)
+                    if (aLo >= index.entryCount || index.t9Keys[aLo] != altKey) continue
+                    val aHi = minOf(lowerBoundLong(index.t9Keys, altKey + 1L), aLo + 6)
+                    for (i in aLo until aHi) {
+                        val rawFreq = index.freqs[i]
+                        if (rawFreq < 500 || index.wordCharCount(i) < 2) continue
+                        val word = index.decodeWord(i)
+                        val boost = if (hasUserBoosts) userFreq.boostFor(word) else 0
+                        val s = 91.5 + ln(rawFreq.toDouble() + boost.toDouble() + 1.0)
+                        offer(T9Candidate(word, index.decodePinyin(i), n, isExactFull = true), s)
+                    }
+                }
+            }
+        }
+
+        // 3. Viterbi whole-sentence beam decoding (with offline bigram + surrounding context)
+        val beamResults = decodeSentenceBeam(parsed, index, userFreq, fuzzyCache, cleanContext)
         for ((cand, beamScore) in beamResults) {
             val rankScore = 113.0 + beamScore
             offer(cand, rankScore)

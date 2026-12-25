@@ -344,6 +344,192 @@ class TranslationManager(
         return true
     }
 
+    /** AI quick rewrite styles shown in the translation/AI panel. */
+    enum class AiRewriteStyle(val label: String, val instruction: String) {
+        CONCISE("精简", "把这句话改写得更简洁凝练，保留全部核心意思，保持原语言，只输出改写后的句子"),
+        POLITE("更礼貌", "把这句话改写得更礼貌得体，适合工作或正式沟通，保持原语言，只输出改写后的句子"),
+        ENGLISH("地道英文", "把这句话自然地改写或翻译为日常母语者最常用的地道英文口语，只输出英文句子"),
+        CONTINUE("续写", "顺着这句话的语境自然续写 1 句，输出包含原句和续写部分的完整自然段落"),
+    }
+
+    /**
+     * Stops recording, transcribes speech, quickly removes filler words/fixes punctuation,
+     * and commits directly into the active editor with zero modal popup (Doubao-grade direct flow).
+     */
+    fun stopVoiceAndCommitDirect() {
+        if (!recorder.isRecording) return
+        val myVoiceTicket = ++voiceTicket
+        val editor = imeController.snapshotState().editor
+        scope.launch {
+            voiceBusy.value = true
+            voiceStatus.value = str(R.string.yijian__recognizing)
+            try {
+                val pcm = recorder.stop()
+                if (pcm == null) {
+                    voiceStatus.value = str(R.string.yijian__no_sound)
+                    return@launch
+                }
+                val wav = recorder.toWav(pcm)
+                val baseUrl = prefs.translation.baseUrl.get().trimEnd('/')
+                val apiKey = prefs.translation.apiKey.get()
+                val client = SpeechClient(baseUrl, apiKey)
+                val result = withContext(Dispatchers.IO) { client.transcribe(wav) }
+                if (myVoiceTicket != voiceTicket) return@launch
+                val said = result.text.trim()
+                if (said.isEmpty()) {
+                    voiceStatus.value = str(R.string.yijian__not_clear)
+                    return@launch
+                }
+
+                // Fast spoken-text polish (filler removal + punctuation), safely falling back to raw ASR.
+                val polished = withContext(Dispatchers.IO) {
+                    runCatching { polishSpokenText(said, baseUrl, apiKey) }.getOrDefault(said)
+                }.ifBlank { said }
+                if (myVoiceTicket != voiceTicket) return@launch
+
+                imeController.updateState {
+                    val sameApp = editor.info.packageName != null &&
+                        state.editor.info.packageName == editor.info.packageName
+                    if (state.editor !== editor && !sameApp) {
+                        voiceStatus.value = null
+                        return@updateState
+                    }
+                    voiceStatus.value = null
+                    val committed = emitTextDirect(polished.asK3String())
+                    if (!committed) {
+                        buffer.setLength(0)
+                        buffer.append(polished)
+                        preeditText.value = polished
+                        translationToCopy.value = polished
+                        setError("未能直接写入输入框，请重新点一下输入框后点「输入识别原文」或复制。")
+                    }
+                }
+            } catch (e: SpeechException) {
+                if (myVoiceTicket != voiceTicket) return@launch
+                voiceStatus.value = e.message
+                setStatus(Status.ERROR, e.message ?: str(R.string.yijian__voice_failed))
+            } catch (e: Exception) {
+                if (myVoiceTicket != voiceTicket) return@launch
+                flogError { "yijian direct voice: ${e.message}" }
+                voiceStatus.value = str(R.string.yijian__voice_failed)
+                setStatus(Status.ERROR, str(R.string.yijian__voice_failed))
+            } finally {
+                if (myVoiceTicket == voiceTicket) voiceBusy.value = false
+                recorder.reset()
+            }
+        }
+    }
+
+    /** Fast lightweight LLM cleanup for spoken ASR output (removes 嗯/啊/那个 and adds punctuation). */
+    private fun polishSpokenText(raw: String, baseUrl: String, apiKey: String): String {
+        if (apiKey.isBlank() || baseUrl.isBlank() || raw.length <= 4) return raw
+        val model = prefs.translation.model.get()
+        val messages = JSONArray()
+            .put(
+                JSONObject().put("role", "system").put(
+                    "content",
+                    "你是语音输入顺滑助手。去掉口语废话和卡顿（如嗯、啊、呃、那个、就是说），修正明显同音错字并补全自然标点；严禁改变原意、严禁翻译语言、严禁添加解释。只输出顺滑后的纯文本。",
+                ),
+            )
+            .put(JSONObject().put("role", "user").put("content", raw))
+        val body = JSONObject()
+            .put("model", model)
+            .put("messages", messages)
+            .put("temperature", 0.1)
+            .put("max_tokens", (raw.length * 3 + 64).coerceIn(128, 800))
+            .put("thinking", JSONObject().put("type", "disabled"))
+        val respText = postChat(baseUrl, apiKey, body)
+        val content = JSONObject(respText)
+            .getJSONArray("choices")
+            .getJSONObject(0)
+            .getJSONObject("message")
+            .optString("content", "")
+            .trim()
+        return if (content.isNotBlank() && content.length <= raw.length * 2 + 20) content else raw
+    }
+
+    /** Rewrites the current editor sentence in-place using [style] and surfaces a 1-tap candidate. */
+    fun rewriteNow(state: ImeState, style: AiRewriteStyle) {
+        if (!preeditActive(state)) {
+            setError(str(R.string.yijian__translation_disabled_here))
+            return
+        }
+        val ic = state.editor.currentIc()
+        val window = ic?.translationWindow(state.editor.reportedCaret)
+        val range: TranslationRange?
+        val sourceText: String
+        if (buffer.isNotEmpty()) {
+            range = null
+            sourceText = buffer.toString().trim()
+        } else if (ic != null && window != null && window.selected.isEmpty()) {
+            val raw = textToTranslate(window.untranslatedSuffix(accepted).currentParagraph())
+            if (raw.isBlank()) {
+                setError(str(R.string.yijian__nothing_to_translate))
+                return
+            }
+            val prefix = window.before.dropLast(raw.length)
+            range = TranslationRange(
+                window.start - raw.length,
+                raw,
+                prefix.takeLast(CONTEXT_CHARS),
+                ic.getTextAfterCursor(CONTEXT_CHARS, 0)?.toString()?.take(CONTEXT_CHARS),
+            )
+            sourceText = raw
+        } else {
+            setError(str(R.string.yijian__nothing_to_translate))
+            return
+        }
+
+        val ticket = ++requestId
+        pendingRange = range
+        setStatus(Status.TRANSLATING)
+        scope.launch {
+            try {
+                val baseUrl = prefs.translation.baseUrl.get().trimEnd('/')
+                val apiKey = prefs.translation.apiKey.get()
+                require(apiKey.isNotBlank()) { "API key not configured" }
+                val model = prefs.translation.model.get()
+                val rewritten = withContext(Dispatchers.IO) {
+                    val messages = JSONArray()
+                        .put(JSONObject().put("role", "system").put("content", style.instruction))
+                        .put(JSONObject().put("role", "user").put("content", sourceText))
+                    val body = JSONObject()
+                        .put("model", model)
+                        .put("messages", messages)
+                        .put("temperature", 0.35)
+                        .put("max_tokens", (sourceText.length * 4 + 200).coerceIn(256, 1200))
+                        .put("thinking", JSONObject().put("type", "disabled"))
+                    val respText = postChat(baseUrl, apiKey, body)
+                    JSONObject(respText)
+                        .getJSONArray("choices")
+                        .getJSONObject(0)
+                        .getJSONObject("message")
+                        .optString("content", "")
+                        .trim()
+                }
+                check(rewritten.isNotBlank()) { "模型返回为空" }
+                imeController.updateState {
+                    if (ticket != requestId) return@updateState
+                    candidates.value = listOf(
+                        TranslationSuggestionCandidate(
+                            text = rewritten,
+                            correctedEnglish = if (style == AiRewriteStyle.ENGLISH) rewritten else "",
+                            originalEnglish = sourceText,
+                            note = "AI ${style.label}",
+                            requestId = ticket,
+                            range = range,
+                        ),
+                    )
+                    setStatus(Status.IDLE)
+                }
+            } catch (e: Exception) {
+                imeController.updateState {
+                    if (ticket == requestId) setError(humanizeError(e))
+                }
+            }
+        }
+    }
+
     /** Stops recording, transcribes what was said and runs it through the translation flow. */
     fun stopVoiceAndTranslate() {
         if (!recorder.isRecording) return

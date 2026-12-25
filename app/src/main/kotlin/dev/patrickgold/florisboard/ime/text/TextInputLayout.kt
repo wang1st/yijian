@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2021-2025 The FlorisBoard Contributors
+ * Copyright (C) 2021-2026 The FlorisBoard Contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,6 +16,8 @@
 
 package dev.patrickgold.florisboard.ime.text
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,6 +54,15 @@ fun TextInputLayout(
 
     val imeState by imeController.activeState.collectAsState()
     val t9Active by imeController.t9ActiveFlow.collectAsState()
+    val pinyinActive by imeController.pinyin.active.collectAsState()
+    val pinyinComposing by imeController.pinyin.composing.collectAsState()
+    val pinyinRawDigits by imeController.pinyin.rawDigits.collectAsState()
+    val pinyinT9Candidates by imeController.pinyin.t9Candidates.collectAsState()
+    val pinyinPredictions by imeController.pinyin.predictions.collectAsState()
+    val undoDeleted by imeController.undoDeletedText.collectAsState()
+    val voiceBusy by imeController.voiceBusy.collectAsState()
+    val recording = imeController.recorder.isRecording
+
     val touchLayerId by remember {
         derivedStateOf { imeState.touchLayerId }
     }
@@ -65,6 +76,19 @@ fun TextInputLayout(
         touchLayerId != ImeLayerIds.Numpad &&
         touchLayerId != ImeLayerIds.Telpad
 
+    // Hide Smartbar in place while Pinyin candidates/predictions or Undo-delete chip occupy the
+    // top slot so the header never stacks into 3 thick rows (Doubao / Sogou unified topbar).
+    val pinyinTakesTopSlot = !recording && !voiceBusy && (
+        undoDeleted != null || (
+            pinyinActive && (
+                pinyinComposing.isNotEmpty() ||
+                    pinyinRawDigits.isNotEmpty() ||
+                    pinyinT9Candidates.isNotEmpty() ||
+                    pinyinPredictions.isNotEmpty()
+                )
+            )
+        )
+
     InlineSuggestionsStyleCache()
 
     Column(
@@ -72,7 +96,9 @@ fun TextInputLayout(
             .fillMaxWidth()
             .wrapContentHeight(),
     ) {
-        Smartbar()
+        if (!pinyinTakesTopSlot || isActionsOverflowVisible) {
+            Smartbar()
+        }
         TranslationPanel()
         if (isActionsOverflowVisible) {
             QuickActionsOverflowPanel()
@@ -90,10 +116,16 @@ fun TextInputLayout(
                         painter = painterResource(R.drawable.ic_incognito),
                     )
                 }
-                if (showT9Keyboard) {
-                    T9KeyboardView()
-                } else {
-                    ImeKeyboardBox()
+                Crossfade(
+                    targetState = showT9Keyboard,
+                    animationSpec = tween(durationMillis = 80),
+                    label = "t9_qwerty_switch",
+                ) { isT9 ->
+                    if (isT9) {
+                        T9KeyboardView()
+                    } else {
+                        ImeKeyboardBox()
+                    }
                 }
             }
         }

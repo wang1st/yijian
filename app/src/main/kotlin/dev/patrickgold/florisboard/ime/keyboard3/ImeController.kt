@@ -99,16 +99,31 @@ class ImeController(
     private val prefs by FlorisPreferenceStore
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
-    /** Which keyboard layout is currently loaded. Toggled by the pinyin key. */
+    /** True when the Compose 9-key T9 view is displayed instead of QWERTY. */
     var t9Active = java.util.concurrent.atomic.AtomicBoolean(false)
         private set
 
     private val _t9ActiveFlow = MutableStateFlow(false)
     val t9ActiveFlow = _t9ActiveFlow
 
-    private val storageRef = storageController
+    /** Temporarily suspended Chinese mode for password/email/URI/number fields. */
+    @Volatile
+    private var suspendedChineseModeForRestrictedField = false
 
-    /** Switches between the QWERTY layout and the 9-key T9 layout. */
+    /** True while an active native setComposingText() span is shown in the host editor. */
+    private val hasInlineComposing = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Recently deleted text from backspace swipe-left, offered as a 4s 1-tap Undo chip. */
+    private val _undoDeletedText = MutableStateFlow<String?>(null)
+    val undoDeletedText = _undoDeletedText
+
+    private var undoDeletedJob: kotlinx.coroutines.Job? = null
+
+    /** Recently used symbols persisted in preferences for T9SymbolPanel's 最近 tab. */
+    private val _recentSymbols = MutableStateFlow<List<String>>(emptyList())
+    val recentSymbols = _recentSymbols
+
+    /** Switches between the QWERTY layout and the 9-key T9 layout in 0ms (no XML reload). */
     fun toggleT9Layout() {
         setT9Layout(!t9Active.get())
     }
@@ -117,11 +132,164 @@ class ImeController(
         if (t9Active.get() == enabled) return
         t9Active.set(enabled)
         _t9ActiveFlow.value = enabled
-        val file = if (enabled) "keyboard/t9.xml" else "keyboard/qwertz.xml"
-        scope.launch {
-            loadFoundationKeyboard(this@ImeController, storageRef.activeStorage.value, file)
+        // qwertz.xml remains permanently loaded in k3 so switching to/from Compose T9KeyboardView
+        // is instant (0 ms) with zero XML recompile and zero layout flicker.
+    }
+
+    /**
+     * Switches cleanly among all 3 keyboard modes:
+     * - Chinese 9-key T9 (`chinese = true, useT9 = true`)
+     * - Chinese 26-key Full Pinyin (`chinese = true, useT9 = false`)
+     * - English 26-key QWERTY (`chinese = false, useT9 = false`)
+     */
+    fun switchInputMode(chinese: Boolean, useT9: Boolean, persist: Boolean = true) {
+        suspendedChineseModeForRestrictedField = false
+        updateStateBlocking {
+            if (!chinese) {
+                val raw = pinyin.rawInput()
+                pinyin.setActive(false)
+                if (raw.isNotEmpty()) emitTextDirect(raw.asK3String())
+                setT9Layout(false)
+            } else {
+                val switchingSubLayout = pinyin.active.value && pinyin.t9Mode.value != useT9
+                if (switchingSubLayout) {
+                    pinyin.clear()
+                }
+                pinyin.t9Mode.value = useT9
+                pinyin.setActive(true)
+                setT9Layout(useT9)
+            }
+            reevaluateInputShiftState()
+        }
+        if (persist) {
+            scope.launch {
+                prefs.pinyin.lastChineseActive.set(chinese)
+                if (chinese) {
+                    prefs.pinyin.chineseLayoutT9.set(useT9)
+                }
+            }
         }
     }
+
+    /** Records a picked symbol into the persistent 最近 (recent) list. */
+    fun recordRecentSymbol(symbol: String) {
+        if (symbol.isBlank()) return
+        val updated = buildList {
+            add(symbol)
+            for (s in _recentSymbols.value) {
+                if (s != symbol && size < 24) add(s)
+            }
+        }
+        _recentSymbols.value = updated
+        scope.launch {
+            prefs.pinyin.recentSymbols.set(updated.joinToString("\u001F"))
+        }
+    }
+
+    /** Moves the editor cursor horizontally by [steps] characters (spacebar glide trackpad). */
+    fun moveCursorBySteps(steps: Int) {
+        if (steps == 0) return
+        val keyCode = if (steps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+        val count = kotlin.math.abs(steps).coerceAtMost(8)
+        updateStateBlocking {
+            repeat(count) {
+                state.editor.sendDownUpKeyEvent(keyCode)
+            }
+        }
+    }
+
+    /**
+     * Deletes the last clause/word (up to 16 chars or last punctuation/newline) and exposes a
+     * 4-second 1-tap Undo chip so accidental swipe-deletes are effortlessly reversible.
+     */
+    fun deleteSentenceOrWordWithUndo() {
+        updateStateBlocking {
+            val ic = state.editor.currentIc() ?: return@updateStateBlocking
+            val before = ic.getTextBeforeCursor(32, 0)?.toString().orEmpty()
+            if (before.isEmpty()) return@updateStateBlocking
+            // Find natural boundary (newline or sentence punctuation), falling back to up to 12 chars
+            val stopChars = charArrayOf('\n', '。', '！', '？', '，', '.', '!', '?', ',')
+            var cutIdx = before.length - 1
+            // Skip trailing punctuation itself so swipe deletes the clause before it
+            while (cutIdx > 0 && before[cutIdx] in stopChars) cutIdx--
+            var boundary = -1
+            for (i in cutIdx downTo maxOf(0, before.length - 24)) {
+                if (before[i] in stopChars) {
+                    boundary = i + 1
+                    break
+                }
+            }
+            val deleteStart = if (boundary in 0 until before.length) {
+                boundary
+            } else {
+                maxOf(0, before.length - 12)
+            }
+            val deleted = before.substring(deleteStart)
+            if (deleted.isEmpty()) return@updateStateBlocking
+            if (ic.deleteSurroundingText(deleted.length, 0)) {
+                _undoDeletedText.value = deleted
+                undoDeletedJob?.cancel()
+                undoDeletedJob = scope.launch {
+                    kotlinx.coroutines.delay(4500L)
+                    if (_undoDeletedText.value == deleted) {
+                        _undoDeletedText.value = null
+                    }
+                }
+            }
+        }
+    }
+
+    /** Restores text removed by [deleteSentenceOrWordWithUndo]. */
+    fun restoreDeletedText() {
+        val text = _undoDeletedText.value ?: return
+        _undoDeletedText.value = null
+        undoDeletedJob?.cancel()
+        updateStateBlocking {
+            emitTextDirect(text.asK3String())
+        }
+    }
+
+    /**
+     * Smart punctuation emitter for T9/Chinese mode:
+     * - Converts `。` to `.` right after an ASCII digit (`3.14` instead of `3。14`).
+     * - Auto-pairs opening brackets/quotes and centers the cursor inside (`（|）`, `“|”`, `《|》`).
+     */
+    fun emitSmartPunctuation(punct: String) {
+        updateStateBlocking {
+            pinyin.clearPredictions()
+            if (punct == "。") {
+                val before = state.editor.currentIc()?.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+                if (before.isNotEmpty() && before.last() in '0'..'9') {
+                    emitTextDirect(".".asK3String())
+                    return@updateStateBlocking
+                }
+            }
+            val pairClose = when (punct) {
+                "（" -> "）"
+                "“" -> "”"
+                "《" -> "》"
+                "【" -> "】"
+                "(" -> ")"
+                "[" -> "]"
+                else -> null
+            }
+            if (pairClose != null) {
+                if (emitTextDirect((punct + pairClose).asK3String())) {
+                    state.editor.sendDownUpKeyEvent(KeyEvent.KEYCODE_DPAD_LEFT)
+                }
+            } else {
+                emitTextDirect(punct.asK3String())
+            }
+        }
+    }
+
+    /** Triggers translation of current editor text (callable from both QWERTY and T9). */
+    fun triggerTranslate() {
+        updateStateBlocking {
+            translationManager.translateNow(state)
+        }
+    }
+
     private val breakIterators = BreakIterators()
     private val expectedContentQueue = ExpectedContentQueue()
     private var emitInterceptor = AtomicReference<EmitInterceptor?>(null)
@@ -158,12 +326,27 @@ class ImeController(
     /** Last voice status message (recording / recognised text / voice error). */
     val voiceStatus get() = translationManager.voiceStatus
 
-    /** Records and transcribes speech; results go through the normal translation flow. */
+    /** Records and transcribes speech; results go through direct polish or translation flow. */
     fun voiceStart(): Boolean = translationManager.startVoice()
+
+    fun voiceStopDirect() {
+        if (prefs.pinyin.voiceDirectCommit.get()) {
+            translationManager.stopVoiceAndCommitDirect()
+        } else {
+            translationManager.stopVoiceAndTranslate()
+        }
+    }
 
     fun voiceStopAndTranslate() = translationManager.stopVoiceAndTranslate()
 
     fun voiceCancel() = translationManager.cancelVoice()
+
+    /** Rewrites the current text using the requested AI style (精简 / 更礼貌 / 地道英文 / 续写). */
+    fun rewriteWithStyle(style: TranslationManager.AiRewriteStyle) {
+        updateStateBlocking {
+            translationManager.rewriteNow(state, style)
+        }
+    }
 
     /** Drops a transcription still in flight (the late result is discarded). */
     fun cancelVoiceTranscription() = translationManager.cancelVoiceTranscription()
@@ -278,12 +461,81 @@ class ImeController(
             pinyin.updateFuzzyConfig(config)
         }
 
-        // Eagerly preload compact binary pinyin index (~80 ms) so T9 is instant on first use.
+        // Eagerly preload compact binary pinyin index (~25 ms) so T9 is instant on first use.
         pinyin.engine.preload()
 
-        // TODO proper stateful compilation
+        // Wire live editor context, optional async cloud rerank, and native inline composing preview.
+        pinyin.contextBeforeProvider = {
+            snapshotState().content.surroundingText.textBefore.takeLast(40)
+                .ifEmpty { pinyin.lastCommittedWord.value }
+        }
+        pinyin.cloudConfigProvider = {
+            if (!prefs.pinyin.cloudRerankEnabled.get()) {
+                null
+            } else {
+                val apiKey = prefs.translation.apiKey.get().trim()
+                val baseUrl = prefs.translation.baseUrl.get().trim()
+                if (apiKey.isBlank() || baseUrl.isBlank()) {
+                    null
+                } else {
+                    dev.patrickgold.florisboard.yijian.core.pinyin.CloudRerankConfig(
+                        baseUrl = baseUrl,
+                        apiKey = apiKey,
+                        model = prefs.translation.model.get().trim().ifEmpty { "deepseek-chat" },
+                    )
+                }
+            }
+        }
+        pinyin.onComposingPreviewChanged = { preview ->
+            val snap = snapshotState()
+            if (preview.isEmpty()) {
+                if (hasInlineComposing.compareAndSet(true, false)) {
+                    snap.editor.currentIc()?.let { ic ->
+                        runCatching {
+                            ic.setComposingText("", 1)
+                            ic.finishComposingText()
+                        }
+                    }
+                }
+            } else {
+                val info = snap.editor.info
+                val allowed = prefs.pinyin.inlineComposingEnabled.get() &&
+                    info.isRichInputEditor &&
+                    !info.inputAttributes.flagTextNoSuggestions &&
+                    snap.flags.keyVariation == KeyVariation.NORMAL
+                if (allowed) {
+                    snap.editor.currentIc()?.let { ic ->
+                        runCatching {
+                            ic.setComposingText(preview, 1)
+                            hasInlineComposing.set(true)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Restore persisted recent symbols and preferred Chinese 9-key/26-key mode.
         scope.launch {
+            val savedRecent = prefs.pinyin.recentSymbols.get()
+            if (savedRecent.isNotEmpty()) {
+                _recentSymbols.value = savedRecent.split('\u001F').filter { it.isNotEmpty() }.take(24)
+            }
+            val wantChinese = prefs.pinyin.lastChineseActive.get()
+            val wantT9 = prefs.pinyin.chineseLayoutT9.get()
+            if (wantChinese) {
+                pinyin.t9Mode.value = wantT9
+                pinyin.setActive(true)
+                setT9Layout(wantT9)
+            }
             loadFoundationKeyboard(this@ImeController, storageController.activeStorage.value)
+        }
+
+        prefs.pinyin.chineseLayoutT9.asFlow().collectIn(scope) { useT9 ->
+            if (pinyin.active.value && pinyin.t9Mode.value != useT9) {
+                pinyin.clear()
+                pinyin.t9Mode.value = useT9
+                setT9Layout(useT9)
+            }
         }
     }
 
@@ -401,6 +653,9 @@ class ImeController(
             }
             lastEditorPackageName = info.packageName
             lastEditorFieldId = info.base.fieldId
+            if (!sameField) {
+                hasInlineComposing.set(false)
+            }
             val newTouchLayerId: K3LayerId
             val keyVariation: KeyVariation
             when (info.inputAttributes.type) {
@@ -439,6 +694,25 @@ class ImeController(
                     newTouchLayerId = ImeLayerIds.Base
                 }
             }
+            val isRestrictedField = newTouchLayerId != ImeLayerIds.Base ||
+                keyVariation == KeyVariation.PASSWORD ||
+                keyVariation == KeyVariation.EMAIL_ADDRESS ||
+                keyVariation == KeyVariation.URI ||
+                info.isRawInputEditor
+            if (isRestrictedField) {
+                if (pinyin.active.value) {
+                    suspendedChineseModeForRestrictedField = true
+                    pinyin.setActive(false)
+                    setT9Layout(false)
+                }
+            } else if (suspendedChineseModeForRestrictedField) {
+                suspendedChineseModeForRestrictedField = false
+                val wantT9 = prefs.pinyin.chineseLayoutT9.get()
+                pinyin.t9Mode.value = wantT9
+                pinyin.setActive(true)
+                setT9Layout(wantT9)
+            }
+
             val initialSelection = info.initialSelection
             val initialSurrounding = K3SurroundingText(
                 textBefore = info.getInitialTextBeforeCursor(20)?.toString() ?: "",
@@ -557,6 +831,7 @@ class ImeController(
                 val text = java.text.Normalizer.normalize(value.toText(), java.text.Normalizer.Form.NFC)
                 val ic = state.editor.currentIc() ?: return false
                 if (!ic.commitText(text, 1)) return false
+                hasInlineComposing.set(false)
                 val content = state.content
                 val surrounding = content.surroundingText.copy(
                     textBefore = (content.surroundingText.textBefore + text).takeLast(50),
@@ -651,6 +926,7 @@ class ImeController(
                 // (stop + transcribe), which gives push-to-talk for free.
                 ImeActions.TogglePinyin -> {
                     val enableChinese = !pinyin.active.value
+                    suspendedChineseModeForRestrictedField = false
                     if (!enableChinese) {
                         // leaving Chinese mode: keep whatever was typed as text
                         val raw = pinyin.rawInput()
@@ -658,15 +934,19 @@ class ImeController(
                         if (raw.isNotEmpty()) emitTextDirect(raw.asK3String())
                         setT9Layout(false)
                     } else {
-                        pinyin.t9Mode.value = true
+                        val useT9 = prefs.pinyin.chineseLayoutT9.get()
+                        pinyin.t9Mode.value = useT9
                         pinyin.setActive(true)
-                        setT9Layout(true)
+                        setT9Layout(useT9)
+                    }
+                    scope.launch {
+                        prefs.pinyin.lastChineseActive.set(enableChinese)
                     }
                     reevaluateInputShiftState()
                 }
                 ImeActions.VoiceInput -> {
                     if (translationManager.recorder.isRecording) {
-                        translationManager.stopVoiceAndTranslate()
+                        voiceStopDirect()
                     } else {
                         translationManager.startVoice()
                     }
@@ -984,6 +1264,9 @@ class ImeController(
         }
 
         fun handleFinishInputView(@Suppress("UNUSED_PARAMETER") finishingInput: Boolean = true) {
+            if (hasInlineComposing.compareAndSet(true, false)) {
+                runCatching { state.editor.currentIc()?.finishComposingText() }
+            }
             if (translationManager.hasUncommittedVoiceDraft()) {
                 translationManager.resetEditorBoundOnly()
             } else {

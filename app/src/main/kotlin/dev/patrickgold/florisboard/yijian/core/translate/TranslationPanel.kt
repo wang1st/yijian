@@ -23,8 +23,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -114,7 +116,9 @@ fun TranslationPanel() {
     val pinyinPredictions by imeController.pinyin.predictions.collectAsState()
     val pinyinSubMode by imeController.pinyin.subMode.collectAsState()
     val pinyinActive by imeController.pinyin.active.collectAsState()
+    val pinyinT9Mode by imeController.pinyin.t9Mode.collectAsState()
     val pinyinEngineReady by imeController.pinyin.engineReady.collectAsState()
+    val undoDeleted by imeController.undoDeletedText.collectAsState()
     val status by imeController.translationStatus.collectAsState()
     val error by imeController.translationError.collectAsState()
     val voiceMsg by imeController.voiceStatus.collectAsState()
@@ -128,10 +132,10 @@ fun TranslationPanel() {
 
     val isIncognito = imeState.flags.isIncognitoMode
     val hasPinyinContent = pinyinComposing.isNotEmpty() || pinyinRawDigits.isNotEmpty() ||
-        pinyinT9Candidates.isNotEmpty() || pinyinPredictions.isNotEmpty()
-    // Pinyin mode takes over the panel while actively composing or showing predictions,
-    // yielding to voice recording / transcription when the user holds spacebar to speak.
-    val showPinyin = pinyinActive && !recording && !voiceBusy && hasPinyinContent
+        pinyinT9Candidates.isNotEmpty() || pinyinPredictions.isNotEmpty() || undoDeleted != null
+    // Pinyin mode takes over the panel while actively composing, showing predictions, or showing
+    // an undo-delete chip, yielding to voice recording / transcription when speaking.
+    val showPinyin = !recording && !voiceBusy && (undoDeleted != null || (pinyinActive && hasPinyinContent))
     val hasError = status == TranslationManager.Status.ERROR && error != null
     val translating = status == TranslationManager.Status.TRANSLATING
     val showMain = !(candidates.isEmpty() && preedit.isEmpty() && voiceMsg == null && !recording &&
@@ -169,11 +173,20 @@ fun TranslationPanel() {
                 candidates = pinyinT9Candidates,
                 predictions = pinyinPredictions,
                 isExpanded = pinyinSubMode == T9SubMode.CANDIDATES_EXPANDED,
+                isT9Mode = pinyinT9Mode,
                 engineReady = pinyinEngineReady,
+                undoDeletedText = undoDeleted,
+                onRestoreDeleted = { imeController.restoreDeletedText() },
                 onPick = { cand ->
                     imeController.updateStateBlocking {
                         imeController.pinyin.commitCandidate(cand, this, isIncognito)
                     }
+                },
+                onPinCandidate = { cand ->
+                    imeController.pinyin.pinCandidate(cand)
+                },
+                onForgetCandidate = { word ->
+                    imeController.pinyin.forgetCandidate(word)
                 },
                 onUnpinFrom = { idx ->
                     imeController.pinyin.onUnpinFrom(idx)
@@ -189,6 +202,9 @@ fun TranslationPanel() {
                     imeController.updateStateBlocking {
                         imeController.pinyin.commitRawDigits(this)
                     }
+                },
+                onToggleChineseLayout = {
+                    imeController.switchInputMode(chinese = true, useT9 = !pinyinT9Mode)
                 },
                 onToggleExpand = {
                     imeController.pinyin.toggleExpandedCandidates()
@@ -239,6 +255,9 @@ fun TranslationPanel() {
                         imeController.updateStateBlocking { translationClearAll() }
                     }
                 },
+                onRewrite = { style ->
+                    imeController.rewriteWithStyle(style)
+                },
                 undoAvailable = undoable != null,
             )
         }
@@ -262,6 +281,7 @@ private fun TranslationPanelContent(
     onClear: () -> Unit,
     onUndo: () -> Unit,
     onCopy: (() -> Unit)?,
+    onRewrite: (TranslationManager.AiRewriteStyle) -> Unit,
     undoAvailable: Boolean,
 ) {
     val onSurface = LocalContentColor.current
@@ -333,6 +353,40 @@ private fun TranslationPanelContent(
             }
             if (onCopy != null) {
                 ActionButton(stringResource(R.string.yijian__copy_translation), onSurface, Modifier.fillMaxWidth(), onClick = onCopy)
+            }
+        }
+        // 1-tap AI rewrite style strip (精简 / 更礼貌 / 地道英文 / 续写)
+        if (!translating && (candidates.isNotEmpty() || preedit.isNotEmpty())) {
+            Divider(onSurface)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "AI 润色",
+                    color = onSurface.copy(alpha = 0.50f),
+                    fontSize = 11.sp,
+                )
+                for (style in TranslationManager.AiRewriteStyle.entries) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(onSurface.copy(alpha = 0.09f))
+                            .clickable { onRewrite(style) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = style.label,
+                            color = onSurface.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
             }
         }
         // Footer is pinned below the scroll area so the primary actions are always
@@ -709,6 +763,7 @@ private fun UndoRow(onSurface: androidx.compose.ui.graphics.Color, onUndo: () ->
  * - Smooth LazyRow candidate strip (highlighting #1 spacebar pick) or next-word predictions (联想)
  * - Right-edge expand (`∨`) / collapse (`∧`) button for the full-height multi-column picker
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PinyinPanel(
     composing: String,
@@ -717,17 +772,24 @@ private fun PinyinPanel(
     candidates: List<T9Candidate>,
     predictions: List<T9Candidate>,
     isExpanded: Boolean,
+    isT9Mode: Boolean,
     engineReady: Boolean,
+    undoDeletedText: String?,
+    onRestoreDeleted: () -> Unit,
     onPick: (T9Candidate) -> Unit,
+    onPinCandidate: (T9Candidate) -> Unit,
+    onForgetCandidate: (String) -> Unit,
     onUnpinFrom: (Int) -> Unit,
     onRawLatin: () -> Unit,
     onRawDigits: () -> Unit,
+    onToggleChineseLayout: () -> Unit,
     onToggleExpand: () -> Unit,
 ) {
     val onSurface = LocalContentColor.current
     val isComposing = composing.isNotEmpty() || rawDigits.isNotEmpty()
     val pureDigits = remember(rawDigits) { rawDigits.filter { it in '2'..'9' } }
     val activeList = if (isComposing) candidates else predictions
+    var managingCandidate by remember(composing, rawDigits) { mutableStateOf<T9Candidate?>(null) }
 
     Column(
         modifier = Modifier
@@ -737,17 +799,103 @@ private fun PinyinPanel(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(2.dp)
+                .height(1.5.dp)
                 .background(onSurface.copy(alpha = 0.14f)),
         )
 
-        // Composing bar: pinned syllable chips + segmented pinyin preview + raw digit / English options
+        // One-tap undo banner after backspace swipe-left clause deletion
+        if (undoDeletedText != null && !isComposing) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .clickable(onClick = onRestoreDeleted)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "↩ 撤回删除：",
+                    color = onSurface.copy(alpha = 0.72f),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = undoDeletedText,
+                    color = onSurface,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (activeList.isNotEmpty()) Divider(onSurface)
+        }
+
+        // Inline candidate management bar (shown when user long-presses a candidate)
+        val target = managingCandidate
+        if (target != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .background(onSurface.copy(alpha = 0.08f))
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "「${target.word}」",
+                    color = onSurface,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(onSurface.copy(alpha = 0.14f))
+                        .clickable {
+                            onPinCandidate(target)
+                            managingCandidate = null
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(text = "置顶", color = onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(errorColor().copy(alpha = 0.16f))
+                        .clickable {
+                            onForgetCandidate(target.word)
+                            managingCandidate = null
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(text = "删词", color = errorColor(), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { managingCandidate = null }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Text(text = "取消", color = onSurface.copy(alpha = 0.65f), fontSize = 12.sp)
+                }
+            }
+            Divider(onSurface)
+        }
+
+        // Sleek composing bar: pinned syllable chips + segmented pinyin + 9/26 toggle + raw chips
         if (isComposing) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 34.dp)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .heightIn(min = 28.dp)
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -764,13 +912,13 @@ private fun PinyinPanel(
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(onSurface.copy(alpha = 0.16f))
                                 .clickable { onUnpinFrom(idx) }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
                         ) {
                             Text(
                                 text = "$pin ×",
                                 color = onSurface,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                         }
@@ -779,13 +927,13 @@ private fun PinyinPanel(
                         text = composing.ifEmpty { rawDigits },
                         color = onSurface.copy(alpha = 0.85f),
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
                             .clickable(onClick = onRawLatin)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
                     )
                 }
 
@@ -795,13 +943,13 @@ private fun PinyinPanel(
                             .clip(RoundedCornerShape(4.dp))
                             .background(onSurface.copy(alpha = 0.08f))
                             .clickable(onClick = onRawDigits)
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
                         Text(
                             text = if (pureDigits.length <= 8) pureDigits else "${pureDigits.take(6)}…",
                             color = onSurface.copy(alpha = 0.65f),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                         )
                     }
                 }
@@ -809,20 +957,34 @@ private fun PinyinPanel(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
                         .background(onSurface.copy(alpha = 0.08f))
+                        .clickable(onClick = onToggleChineseLayout)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = if (isT9Mode) "26键" else "9键",
+                        color = onSurface.copy(alpha = 0.72f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(onSurface.copy(alpha = 0.08f))
                         .clickable(onClick = onRawLatin)
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text(
                         text = stringResource(R.string.yijian__use_english),
                         color = onSurface.copy(alpha = 0.65f),
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                     )
                 }
             }
             Divider(onSurface)
         }
 
-        // Candidate strip (LazyRow) + Expand/Collapse grid button
+        // Candidate strip (LazyRow, tap = commit, long-press = pin/forget) + Expand/Collapse button
         if (activeList.isNotEmpty()) {
             val listState = rememberLazyListState()
             LaunchedEffect(composing, rawDigits, predictions) {
@@ -857,17 +1019,25 @@ private fun PinyinPanel(
                                 .heightIn(min = 38.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(
-                                    if (isPrimary) onSurface.copy(alpha = 0.11f) else Color.Transparent,
+                                    if (isPrimary) onSurface.copy(alpha = 0.12f) else Color.Transparent,
                                 )
-                                .clickable { onPick(cand) }
+                                .combinedClickable(
+                                    onClick = {
+                                        managingCandidate = null
+                                        onPick(cand)
+                                    },
+                                    onLongClick = {
+                                        managingCandidate = cand
+                                    },
+                                )
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = cand.word,
-                                color = onSurface,
+                                text = if (cand.isCloud) "☁ ${cand.word}" else cand.word,
+                                color = if (cand.isCloud) Color(0xFF1A73E8) else onSurface,
                                 fontSize = 18.sp,
-                                fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Normal,
+                                fontWeight = if (isPrimary || cand.isCloud) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
                             )
                         }

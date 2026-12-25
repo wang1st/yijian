@@ -102,4 +102,23 @@ object T9KeyMap {
         }
         return true
     }
+
+    private val ADJACENT_DIGITS = arrayOf(
+        "",      // 0
+        "",      // 1
+        "35",    // 2 (adjacent: 3, 5)
+        "26",    // 3 (adjacent: 2, 6)
+        "57",    // 4 (adjacent: 5, 7)
+        "2468",  // 5 (adjacent: 2, 4, 6, 8)
+        "359",   // 6 (adjacent: 3, 5, 9)
+        "48",    // 7 (adjacent: 4, 8)
+        "579",   // 8 (adjacent: 5, 7, 9)
+        "68",    // 9 (adjacent: 6, 8)
+    )
+
+    /** Returns physically adjacent T9 letter-keys (`'2'..'9'`) on the 3×3 keypad for typo recovery. */
+    fun adjacentDigits(digit: Char): String {
+        val idx = digit - '0'
+        return if (idx in ADJACENT_DIGITS.indices) ADJACENT_DIGITS[idx] else ""
+    }
 }

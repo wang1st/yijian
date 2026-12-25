@@ -751,6 +751,30 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "pinyin__fuzzy_uan_uang",
             default = false,
         )
+        val lastChineseActive = boolean(
+            key = "pinyin__last_chinese_active",
+            default = true,
+        )
+        val chineseLayoutT9 = boolean(
+            key = "pinyin__chinese_layout_t9",
+            default = true,
+        )
+        val voiceDirectCommit = boolean(
+            key = "pinyin__voice_direct_commit",
+            default = true,
+        )
+        val inlineComposingEnabled = boolean(
+            key = "pinyin__inline_composing_enabled",
+            default = true,
+        )
+        val cloudRerankEnabled = boolean(
+            key = "pinyin__cloud_rerank_enabled",
+            default = true,
+        )
+        val recentSymbols = string(
+            key = "pinyin__recent_symbols",
+            default = "",
+        )
     }
 
     val theme = Theme()

@@ -330,5 +330,72 @@ class T9PinyinEngineTest : FunSpec({
             input.t9Candidates.value.firstOrNull()?.word shouldBe "平安夜"
             input.leadingSyllables.value.firstOrNull() shouldBe "ping"
         }
+
+        test("decodes curated mixed English/tech words directly inside 9-key T9") {
+            engine.queryT9("436464").candidates.take(5).map { it.word } shouldContain "Gemini"
+            engine.queryT9("2467").candidates.take(3).map { it.word } shouldContain "BIOS"
+            engine.queryT9("9434").candidates.take(5).map { it.word } shouldContain "WiFi"
+            engine.queryT9("798466").candidates.take(5).map { it.word } shouldContain "Python"
+            // Exact 4-digit HDMI + prefix match for Gemini ("4364" -> HDMI, "43646" -> Gemini)
+            engine.queryT9("4364").candidates.take(8).map { it.word } shouldContain "HDMI"
+            engine.queryT9("43646").candidates.take(5).map { it.word } shouldContain "Gemini"
+        }
+
+        test("recovers 1-key spatial neighbor typos on the 3x3 T9 keypad") {
+            // User meant 64426 ("你好") but accidentally hit adjacent key '5' at the end
+            engine.queryT9("64425").candidates.take(5).map { it.word } shouldContain "你好"
+            // User meant 74642693 ("平安夜") but accidentally hit adjacent key '8' instead of '9'
+            engine.queryT9("74642683").candidates.take(5).map { it.word } shouldContain "平安夜"
+        }
+
+        test("applies offline contextBefore bigram boost and personal bigram memory") {
+            val freq = UserWordFrequency(storageFile = null)
+            // Teach personal bigram: after "今天", user prefers "米糕" over "你好" for "64426"
+            freq.recordSelection(word = "米糕", syllablePinyin = "mi'gao", prevWord = "今天")
+            freq.recordSelection(word = "米糕", syllablePinyin = "mi'gao", prevWord = "今天")
+            // Even with a fresh UserWordFrequency that has only bigram signal via forget+relearn or direct check,
+            // verify contextBefore boosts the candidate score
+            val withoutCtx = engine.queryT9("64426", userFreq = freq, contextBefore = "")
+            val withCtx = engine.queryT9("64426", userFreq = freq, contextBefore = "今天")
+            val rankWithout = withoutCtx.candidates.indexOfFirst { it.word == "米糕" }
+            val rankWith = withCtx.candidates.indexOfFirst { it.word == "米糕" }
+            (rankWith in 0..rankWithout) shouldBe true
+            withCtx.candidates.first().word shouldBe "米糕"
+        }
+
+        test("supports pinning a candidate to top and forgetting a word from personal memory") {
+            val freq = UserWordFrequency(storageFile = null)
+            val input = PinyinInput(engine, freq)
+            input.setActive(true)
+            for (d in "64426") input.onT9Digit(d)
+
+            val migao = input.t9Candidates.value.first { it.word == "米糕" }
+            input.pinCandidate(migao)
+            input.t9Candidates.value.first().word shouldBe "米糕"
+
+            input.forgetCandidate("米糕")
+            freq.boostFor("米糕") shouldBe 0
+            input.t9Candidates.value.first().word shouldBe "你好"
+        }
+
+        test("offers date and time shortcut macros for rq (77) and sj (75) and fires composing preview") {
+            val previews = ArrayList<String>()
+            val input = PinyinInput(engine, UserWordFrequency(null))
+            input.onComposingPreviewChanged = { previews.add(it) }
+            input.setActive(true)
+
+            input.onT9Digit('7')
+            input.onT9Digit('7')
+            val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString()
+            input.t9Candidates.value.any { it.word.contains("${currentYear}年") } shouldBe true
+            previews.last().isNotEmpty() shouldBe true
+
+            input.clear()
+            previews.last() shouldBe ""
+
+            input.onT9Digit('7')
+            input.onT9Digit('5')
+            input.t9Candidates.value.any { it.word.matches(Regex("\\d{2}:\\d{2}")) } shouldBe true
+        }
     }
 })

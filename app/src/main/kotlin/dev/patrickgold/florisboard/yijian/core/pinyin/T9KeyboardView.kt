@@ -16,8 +16,10 @@
 
 package dev.patrickgold.florisboard.yijian.core.pinyin
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -40,6 +42,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -65,15 +68,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
@@ -260,7 +267,8 @@ fun T9KeyboardView(
                 keyMarginH = keyMarginH,
                 keyMarginV = keyMarginV,
                 onCommitSymbol = { sym ->
-                    emitDirect(sym)
+                    imeController.recordRecentSymbol(sym)
+                    imeController.emitSmartPunctuation(sym)
                     if (!imeController.pinyin.symbolLock.value) {
                         imeController.pinyin.setSubMode(T9SubMode.PINYIN)
                     }
@@ -284,8 +292,9 @@ fun T9KeyboardView(
  * Main 5-column × 4-row Doubao / Sogou 9-key layout:
  * - Left col (R1–R3): dynamic punctuation (idle) ↔ pinyin syllable filter (composing)
  * - Center 3×3 (R1–R3): 1(分词/@#.) 2(ABC) 3(DEF) / 4(GHI) 5(JKL) 6(MNO) / 7(PQRS) 8(TUV) 9(WXYZ)
- * - Right col: R1=⌫ (repeatable + swipe-left clear), R2=重输(composing) / 。(idle), R3+R4=tall Enter
- * - Bottom row (Cols 1–4): 符 | 123 | 空格(tap=select#1/space, hold=voice) | 中/英
+ * - Right col: R1=⌫ (repeatable + swipe-left clear/undo), R2=重输(composing) / 。(idle),
+ *   R3+R4=译 + Enter (idle) or tall 英文 (composing)
+ * - Bottom row (Cols 1–4): 符 | 中/英(left of spacebar, aligned with QWERTY!) | 空格(tap/cursor-glide/voice) | 123
  */
 @Composable
 private fun T9MainGrid(
@@ -323,7 +332,7 @@ private fun T9MainGrid(
                     .weight(3f)
                     .fillMaxWidth(),
             ) {
-                // Left dynamic sidebar: punctuation (idle) or pinyin syllable filter (composing)
+                // Left dynamic sidebar: smart punctuation (idle) or ranked pinyin syllables (composing)
                 T9LeftSidebar(
                     modifier = Modifier
                         .weight(1.6f)
@@ -342,7 +351,7 @@ private fun T9MainGrid(
                     },
                     onPickPunctuation = { punct ->
                         onFeedback(InteractionKind.KeyPress)
-                        onDirectText(punct)
+                        imeController.emitSmartPunctuation(punct)
                     },
                 )
 
@@ -394,7 +403,7 @@ private fun T9MainGrid(
                 }
             }
 
-            // Row 4: 符 | 123 | 空格 (长按语音) | 中/英 (weight 1f)
+            // Row 4: 符 | 中/英 (physically aligned left of spacebar with QWERTY!) | 空格 | 123
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -403,14 +412,56 @@ private fun T9MainGrid(
                 T9ActionKey(
                     label = "符",
                     modifier = Modifier
-                        .weight(1.6f)
+                        .weight(1.3f)
                         .fillMaxHeight()
                         .padding(horizontal = keyMarginH, vertical = keyMarginV),
                     isFunctional = true,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     onClick = {
                         onFeedback(InteractionKind.KeyPress)
                         imeController.pinyin.setSubMode(T9SubMode.SYMBOLS)
+                    },
+                )
+                T9LangSwitchKey(
+                    modifier = Modifier
+                        .weight(1.7f)
+                        .fillMaxHeight()
+                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
+                    onTapToggle = {
+                        onFeedback(InteractionKind.KeyPress)
+                        onToggleEnglish()
+                    },
+                    onPickMode = { chinese, useT9 ->
+                        onFeedback(InteractionKind.KeyPress)
+                        imeController.switchInputMode(chinese = chinese, useT9 = useT9)
+                    },
+                    onFeedback = onFeedback,
+                )
+                T9SpaceKey(
+                    modifier = Modifier
+                        .weight(3.8f)
+                        .fillMaxHeight()
+                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
+                    isComposing = isComposing,
+                    isRecording = isRecording,
+                    onTap = {
+                        onFeedback(InteractionKind.KeyPress)
+                        onSpace()
+                    },
+                    onCursorGlide = { steps ->
+                        onFeedback(InteractionKind.GestureSwipe)
+                        imeController.moveCursorBySteps(steps)
+                    },
+                    onVoiceStart = {
+                        onFeedback(InteractionKind.LongPress)
+                        imeController.voiceStart()
+                    },
+                    onVoiceRelease = { action ->
+                        when (action) {
+                            VoiceReleaseAction.CANCEL -> imeController.voiceCancel()
+                            VoiceReleaseAction.TRANSLATE -> imeController.voiceStopAndTranslate()
+                            VoiceReleaseAction.DIRECT -> imeController.voiceStopDirect()
+                        }
                     },
                 )
                 T9ActionKey(
@@ -420,48 +471,16 @@ private fun T9MainGrid(
                         .fillMaxHeight()
                         .padding(horizontal = keyMarginH, vertical = keyMarginV),
                     isFunctional = true,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     onClick = {
                         onFeedback(InteractionKind.KeyPress)
                         imeController.pinyin.setSubMode(T9SubMode.NUMERIC)
                     },
                 )
-                T9SpaceKey(
-                    modifier = Modifier
-                        .weight(3.6f)
-                        .fillMaxHeight()
-                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                    isComposing = isComposing,
-                    isRecording = isRecording,
-                    onTap = {
-                        onFeedback(InteractionKind.KeyPress)
-                        onSpace()
-                    },
-                    onVoiceStart = {
-                        onFeedback(InteractionKind.LongPress)
-                        imeController.voiceStart()
-                    },
-                    onVoiceRelease = {
-                        imeController.voiceStopAndTranslate()
-                    },
-                )
-                T9ActionKey(
-                    label = "中/英",
-                    modifier = Modifier
-                        .weight(1.6f)
-                        .fillMaxHeight()
-                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                    isFunctional = true,
-                    fontSize = 14.sp,
-                    onClick = {
-                        onFeedback(InteractionKind.KeyPress)
-                        onToggleEnglish()
-                    },
-                )
             }
         }
 
-        // Right Column (weight 1.6f): R1=⌫, R2=重输/。, R3+R4=tall Enter
+        // Right Column (weight 1.6f): R1=⌫, R2=重输/。, R3+R4=译+Enter (idle) or tall 英文 (composing)
         Column(
             modifier = Modifier
                 .weight(1.6f)
@@ -476,6 +495,8 @@ private fun T9MainGrid(
                 onSwipeLeftClear = {
                     if (isComposing) {
                         imeController.pinyin.clear()
+                    } else {
+                        imeController.deleteSentenceOrWordWithUndo()
                     }
                 },
                 onFeedback = onFeedback,
@@ -494,27 +515,58 @@ private fun T9MainGrid(
                     if (isComposing) {
                         imeController.pinyin.clear()
                     } else {
-                        onDirectText("。")
+                        imeController.emitSmartPunctuation("。")
                     }
                 },
             )
 
-            // Tall 2-row Enter / Send key
-            T9ActionKey(
-                label = if (isComposing) "英文" else enterLabel,
-                modifier = Modifier
-                    .weight(2f)
-                    .fillMaxWidth()
-                    .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                attributes = primaryAttrs,
-                isFunctional = false,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                onClick = {
-                    onFeedback(InteractionKind.KeyPress)
-                    onEnter()
-                },
-            )
+            if (isComposing) {
+                T9ActionKey(
+                    label = "英文",
+                    modifier = Modifier
+                        .weight(2f)
+                        .fillMaxWidth()
+                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
+                    attributes = primaryAttrs,
+                    isFunctional = false,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    onClick = {
+                        onFeedback(InteractionKind.KeyPress)
+                        onEnter()
+                    },
+                )
+            } else {
+                T9ActionKey(
+                    label = "译",
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .fillMaxWidth()
+                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
+                    attributes = primaryAttrs,
+                    isFunctional = false,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    onClick = {
+                        onFeedback(InteractionKind.KeyPress)
+                        imeController.triggerTranslate()
+                    },
+                )
+                T9ActionKey(
+                    label = enterLabel,
+                    modifier = Modifier
+                        .weight(1.05f)
+                        .fillMaxWidth()
+                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
+                    isFunctional = true,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    onClick = {
+                        onFeedback(InteractionKind.KeyPress)
+                        onEnter()
+                    },
+                )
+            }
         }
     }
 }
@@ -585,32 +637,40 @@ private fun T9LeftSidebar(
                         modifier = Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        items(syllables, key = { it }) { syl ->
+                        itemsIndexed(syllables, key = { _, s -> s }) { idx, syl ->
+                            val isTop = idx == 0
                             val textSize = if (syl.length <= 4) 14.dp.toFixedSp() else 12.dp.toFixedSp()
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(rowHeight)
+                                    .padding(horizontal = 3.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        if (isTop) onSurface.copy(alpha = 0.14f) else Color.Transparent,
+                                    )
                                     .clickable { onPickSyllable(syl) },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = syl,
-                                    color = onSurface,
+                                    color = if (isTop) onSurface else onSurface.copy(alpha = 0.78f),
                                     fontSize = textSize,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = if (isTop) FontWeight.SemiBold else FontWeight.Normal,
                                     style = T9CompactTextStyle,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(0.65f)
-                                    .height(0.5.dp)
-                                    .background(onSurface.copy(alpha = 0.12f)),
-                            )
+                            if (!isTop) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.65f)
+                                        .height(0.5.dp)
+                                        .background(onSurface.copy(alpha = 0.10f)),
+                                )
+                            }
                         }
                     }
                 }
@@ -686,6 +746,11 @@ private fun T9DigitKey(
             selector = if (pressed) SnyggSelector.PRESSED else SnyggSelector.NONE,
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    val s = if (pressed) 0.96f else 1f
+                    scaleX = s
+                    scaleY = s
+                }
                 .pointerInput(spec.digit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -930,9 +995,162 @@ private fun T9BackspaceKey(
     }
 }
 
+enum class VoiceReleaseAction {
+    DIRECT,
+    TRANSLATE,
+    CANCEL,
+}
+
 /**
- * Spacebar supporting tap (commit top candidate when composing, or insert space when idle)
- * and press-and-hold push-to-talk voice input (preserving yijian's voice workflow).
+ * Language & layout switch key physically aligned left of Spacebar (matching QWERTY's 中 key):
+ * - Tap: instant 0ms toggle between Chinese and English
+ * - Long press: popup 3-mode picker (`9键` | `26键` | `英文`)
+ */
+@Composable
+private fun T9LangSwitchKey(
+    modifier: Modifier,
+    onTapToggle: () -> Unit,
+    onPickMode: (chinese: Boolean, useT9: Boolean) -> Unit,
+    onFeedback: (InteractionKind) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val optionStepPx = with(density) { 48.dp.toPx() }
+    val onTapState by rememberUpdatedState(onTapToggle)
+    val onPickState by rememberUpdatedState(onPickMode)
+    val onFeedbackState by rememberUpdatedState(onFeedback)
+
+    var pressed by remember { mutableStateOf(false) }
+    var longPressActive by remember { mutableStateOf(false) }
+    var selectedIdx by remember { mutableIntStateOf(1) } // 0=9键, 1=26键, 2=英文
+    val options = remember { listOf("9键", "26键", "英文") }
+
+    Box(modifier = modifier) {
+        SnyggBox(
+            elementName = FlorisImeUi.Key.elementName,
+            selector = if (pressed) SnyggSelector.NONE else SnyggSelector.PRESSED,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val s = if (pressed) 0.96f else 1f
+                    scaleX = s
+                    scaleY = s
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        pressed = true
+                        longPressActive = false
+                        selectedIdx = 1
+                        val lpJob = scope.launch {
+                            delay(340L)
+                            longPressActive = true
+                            onFeedbackState(InteractionKind.LongPress)
+                        }
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    lpJob.cancel()
+                                    if (longPressActive) {
+                                        when (selectedIdx) {
+                                            0 -> onPickState(true, true)
+                                            1 -> onPickState(true, false)
+                                            else -> onPickState(false, false)
+                                        }
+                                    } else {
+                                        onTapState()
+                                    }
+                                    break
+                                }
+                                if (longPressActive) {
+                                    val dx = change.position.x - down.position.x
+                                    val shift = (dx / optionStepPx).toInt()
+                                    selectedIdx = (1 + shift).coerceIn(0, options.lastIndex)
+                                }
+                            }
+                        } finally {
+                            lpJob.cancel()
+                            pressed = false
+                            longPressActive = false
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            val onSurface = LocalContentColor.current
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                val targetDp = 14.5f.coerceAtMost(maxHeight.value * 0.44f).coerceAtLeast(11f).dp
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = onSurface, fontWeight = FontWeight.Bold)) {
+                            append("中")
+                        }
+                        withStyle(SpanStyle(color = onSurface.copy(alpha = 0.45f), fontWeight = FontWeight.Normal)) {
+                            append("/英")
+                        }
+                    },
+                    fontSize = targetDp.toFixedSp(),
+                    style = T9CompactTextStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+
+        if (longPressActive) {
+            Popup(
+                alignment = Alignment.TopCenter,
+                offset = IntOffset(0, with(density) { (-50).dp.roundToPx() }),
+            ) {
+                SnyggBox(
+                    elementName = FlorisImeUi.KeyPopupBox.elementName,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                ) {
+                    val onPopup = LocalContentColor.current
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        options.forEachIndexed { idx, label ->
+                            val selected = idx == selectedIdx
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 48.dp, height = 38.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        if (selected) onPopup.copy(alpha = 0.22f) else Color.Transparent,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = onPopup,
+                                    fontSize = 14.dp.toFixedSp(),
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    style = T9CompactTextStyle,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Spacebar supporting:
+ * - Tap: commit top candidate when composing, or insert space when idle
+ * - Horizontal glide: precision cursor trackpad (`◀ 光标 ▶`) with haptic feedback
+ * - Press-and-hold: voice input with gesture routing (release=direct, swipe-up=cancel, swipe-left=translate)
  */
 @Composable
 private fun T9SpaceKey(
@@ -940,89 +1158,206 @@ private fun T9SpaceKey(
     isComposing: Boolean,
     isRecording: Boolean,
     onTap: () -> Unit,
+    onCursorGlide: (Int) -> Unit,
     onVoiceStart: () -> Unit,
-    onVoiceRelease: () -> Unit,
+    onVoiceRelease: (VoiceReleaseAction) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val glideStartPx = with(density) { 18.dp.toPx() }
+    val glideStepPx = with(density) { 14.dp.toPx() }
+    val cancelUpPx = with(density) { 42.dp.toPx() }
+    val translateLeftPx = with(density) { 46.dp.toPx() }
+
     val onTapState by rememberUpdatedState(onTap)
+    val onCursorGlideState by rememberUpdatedState(onCursorGlide)
     val onVoiceStartState by rememberUpdatedState(onVoiceStart)
     val onVoiceReleaseState by rememberUpdatedState(onVoiceRelease)
-    var pressed by remember { mutableStateOf(false) }
 
-    SnyggBox(
-        elementName = FlorisImeUi.Key.elementName,
-        selector = if (pressed || isRecording) SnyggSelector.PRESSED else SnyggSelector.NONE,
-        modifier = modifier.pointerInput(Unit) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                pressed = true
-                var voiceStarted = false
-                val voiceJob = scope.launch {
-                    delay(420L)
-                    voiceStarted = true
-                    onVoiceStartState()
+    var pressed by remember { mutableStateOf(false) }
+    var cursorGliding by remember { mutableStateOf(false) }
+    var voiceAction by remember { mutableStateOf(VoiceReleaseAction.DIRECT) }
+
+    Box(modifier = modifier) {
+        SnyggBox(
+            elementName = FlorisImeUi.Key.elementName,
+            selector = if (pressed || isRecording) SnyggSelector.PRESSED else SnyggSelector.NONE,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val s = if (pressed && !cursorGliding && !isRecording) 0.97f else 1f
+                    scaleX = s
+                    scaleY = s
                 }
-                try {
-                    waitForUpOrCancellation()
-                    voiceJob.cancel()
-                    if (voiceStarted) {
-                        onVoiceReleaseState()
-                    } else {
-                        onTapState()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        pressed = true
+                        cursorGliding = false
+                        voiceAction = VoiceReleaseAction.DIRECT
+                        var voiceStarted = false
+                        var glideAnchorX = down.position.x
+                        val voiceJob = scope.launch {
+                            delay(380L)
+                            if (!cursorGliding) {
+                                voiceStarted = true
+                                onVoiceStartState()
+                            }
+                        }
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    voiceJob.cancel()
+                                    when {
+                                        voiceStarted -> onVoiceReleaseState(voiceAction)
+                                        cursorGliding -> { /* cursor already moved */ }
+                                        else -> onTapState()
+                                    }
+                                    break
+                                }
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                if (voiceStarted) {
+                                    voiceAction = when {
+                                        dy < -cancelUpPx -> VoiceReleaseAction.CANCEL
+                                        dx < -translateLeftPx -> VoiceReleaseAction.TRANSLATE
+                                        else -> VoiceReleaseAction.DIRECT
+                                    }
+                                } else {
+                                    if (!cursorGliding && abs(dx) > glideStartPx && abs(dx) > abs(dy)) {
+                                        cursorGliding = true
+                                        voiceJob.cancel()
+                                        glideAnchorX = change.position.x
+                                    }
+                                    if (cursorGliding) {
+                                        val deltaX = change.position.x - glideAnchorX
+                                        val steps = (deltaX / glideStepPx).toInt()
+                                        if (steps != 0) {
+                                            glideAnchorX += steps * glideStepPx
+                                            onCursorGlideState(steps)
+                                        }
+                                    }
+                                }
+                            }
+                        } finally {
+                            voiceJob.cancel()
+                            pressed = false
+                            cursorGliding = false
+                            voiceAction = VoiceReleaseAction.DIRECT
+                        }
                     }
-                } finally {
-                    voiceJob.cancel()
-                    pressed = false
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            val onSurface = LocalContentColor.current
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                if (isRecording) {
+                    val label = when (voiceAction) {
+                        VoiceReleaseAction.CANCEL -> "松手取消"
+                        VoiceReleaseAction.TRANSLATE -> "松手翻译"
+                        VoiceReleaseAction.DIRECT -> "松手直出"
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.Mic,
+                        contentDescription = label,
+                        tint = when (voiceAction) {
+                            VoiceReleaseAction.CANCEL -> Color(0xFFE53935)
+                            VoiceReleaseAction.TRANSLATE -> Color(0xFF2E7D32)
+                            VoiceReleaseAction.DIRECT -> Color(0xFFE53935)
+                        },
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = label,
+                        color = onSurface,
+                        fontSize = 14.dp.toFixedSp(),
+                        fontWeight = FontWeight.Medium,
+                        style = T9CompactTextStyle,
+                        maxLines = 1,
+                    )
+                } else if (cursorGliding) {
+                    Text(
+                        text = "◀ 光标 ▶",
+                        color = onSurface,
+                        fontSize = 13.dp.toFixedSp(),
+                        fontWeight = FontWeight.Medium,
+                        style = T9CompactTextStyle,
+                        maxLines = 1,
+                    )
+                } else if (isComposing) {
+                    Text(
+                        text = "选词",
+                        color = onSurface.copy(alpha = 0.85f),
+                        fontSize = 15.dp.toFixedSp(),
+                        fontWeight = FontWeight.Medium,
+                        style = T9CompactTextStyle,
+                        maxLines = 1,
+                    )
+                } else {
+                    Text(
+                        text = "空格",
+                        color = onSurface.copy(alpha = 0.65f),
+                        fontSize = 14.dp.toFixedSp(),
+                        style = T9CompactTextStyle,
+                        maxLines = 1,
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Icon(
+                        imageVector = Icons.Filled.Mic,
+                        contentDescription = "长按语音",
+                        tint = onSurface.copy(alpha = 0.42f),
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
             }
-        },
-        contentAlignment = Alignment.Center,
-    ) {
-        val onSurface = LocalContentColor.current
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            if (isRecording) {
-                Icon(
-                    imageVector = Icons.Filled.Mic,
-                    contentDescription = "录音中",
-                    tint = Color(0xFFE53935),
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "松开结束",
-                    color = onSurface,
-                    fontSize = 14.dp.toFixedSp(),
-                    fontWeight = FontWeight.Medium,
-                    style = T9CompactTextStyle,
-                    maxLines = 1,
-                )
-            } else if (isComposing) {
-                Text(
-                    text = "选词",
-                    color = onSurface.copy(alpha = 0.85f),
-                    fontSize = 15.dp.toFixedSp(),
-                    fontWeight = FontWeight.Medium,
-                    style = T9CompactTextStyle,
-                    maxLines = 1,
-                )
-            } else {
-                Text(
-                    text = "空格",
-                    color = onSurface.copy(alpha = 0.65f),
-                    fontSize = 14.dp.toFixedSp(),
-                    style = T9CompactTextStyle,
-                    maxLines = 1,
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Icon(
-                    imageVector = Icons.Filled.Mic,
-                    contentDescription = "长按语音",
-                    tint = onSurface.copy(alpha = 0.42f),
-                    modifier = Modifier.size(14.dp),
-                )
+        }
+
+        // Floating voice gesture guide pill while holding Spacebar to speak
+        if (isRecording) {
+            Popup(
+                alignment = Alignment.TopCenter,
+                offset = IntOffset(0, with(density) { (-54).dp.roundToPx() }),
+            ) {
+                SnyggBox(
+                    elementName = FlorisImeUi.KeyPopupBox.elementName,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                ) {
+                    val onPopup = LocalContentColor.current
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "← 翻译",
+                            color = if (voiceAction == VoiceReleaseAction.TRANSLATE) Color(0xFF4CAF50) else onPopup.copy(alpha = 0.6f),
+                            fontSize = 12.dp.toFixedSp(),
+                            fontWeight = if (voiceAction == VoiceReleaseAction.TRANSLATE) FontWeight.Bold else FontWeight.Normal,
+                            style = T9CompactTextStyle,
+                        )
+                        Text(
+                            text = "↑ 取消",
+                            color = if (voiceAction == VoiceReleaseAction.CANCEL) Color(0xFFEF5350) else onPopup.copy(alpha = 0.6f),
+                            fontSize = 12.dp.toFixedSp(),
+                            fontWeight = if (voiceAction == VoiceReleaseAction.CANCEL) FontWeight.Bold else FontWeight.Normal,
+                            style = T9CompactTextStyle,
+                        )
+                        Text(
+                            text = "松手上屏",
+                            color = if (voiceAction == VoiceReleaseAction.DIRECT) onPopup else onPopup.copy(alpha = 0.6f),
+                            fontSize = 12.dp.toFixedSp(),
+                            fontWeight = if (voiceAction == VoiceReleaseAction.DIRECT) FontWeight.Bold else FontWeight.Normal,
+                            style = T9CompactTextStyle,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1052,20 +1387,26 @@ private fun T9ActionKey(
         elementName = FlorisImeUi.Key.elementName,
         attributes = attributes,
         selector = selector,
-        modifier = modifier.pointerInput(Unit) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                pressed = true
-                try {
-                    val up = waitForUpOrCancellation()
-                    if (up != null) {
-                        onClickState()
-                    }
-                } finally {
-                    pressed = false
-                }
+        modifier = modifier
+            .graphicsLayer {
+                val s = if (pressed) 0.96f else 1f
+                scaleX = s
+                scaleY = s
             }
-        },
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    try {
+                        val up = waitForUpOrCancellation()
+                        if (up != null) {
+                            onClickState()
+                        }
+                    } finally {
+                        pressed = false
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (icon != null) {
@@ -1323,8 +1664,10 @@ private fun T9SymbolPanel(
     val imeController = LocalImeController.current
     val category by imeController.pinyin.symbolCategory.collectAsState()
     val locked by imeController.pinyin.symbolLock.collectAsState()
+    val recentSymbols by imeController.recentSymbols.collectAsState()
 
     val symbols = when (category) {
+        T9SymbolCategory.RECENT -> if (recentSymbols.isNotEmpty()) recentSymbols else SYMBOLS_COMMON.take(18)
         T9SymbolCategory.COMMON -> SYMBOLS_COMMON
         T9SymbolCategory.ENGLISH -> SYMBOLS_ENGLISH
         T9SymbolCategory.MATH -> SYMBOLS_MATH
@@ -1373,11 +1716,11 @@ private fun T9SymbolPanel(
             T9ActionKey(
                 label = "返回",
                 modifier = Modifier
-                    .weight(1.5f)
+                    .weight(1.3f)
                     .fillMaxHeight()
                     .padding(horizontal = keyMarginH, vertical = keyMarginV),
                 isFunctional = true,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 onClick = {
                     onFeedback(InteractionKind.KeyPress)
                     imeController.pinyin.setSubMode(T9SubMode.PINYIN)
@@ -1388,11 +1731,11 @@ private fun T9SymbolPanel(
                 T9ActionKey(
                     label = cat.label,
                     modifier = Modifier
-                        .weight(1.4f)
+                        .weight(1.25f)
                         .fillMaxHeight()
                         .padding(horizontal = keyMarginH, vertical = keyMarginV),
                     isFunctional = !selected,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                     onClick = {
                         onFeedback(InteractionKind.KeyPress)
@@ -1404,7 +1747,7 @@ private fun T9SymbolPanel(
                 label = if (locked) "已锁" else "锁定",
                 icon = if (locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
                 modifier = Modifier
-                    .weight(1.2f)
+                    .weight(1.1f)
                     .fillMaxHeight()
                     .padding(horizontal = keyMarginH, vertical = keyMarginV),
                 isFunctional = !locked,
@@ -1415,7 +1758,7 @@ private fun T9SymbolPanel(
             )
             T9BackspaceKey(
                 modifier = Modifier
-                    .weight(1.4f)
+                    .weight(1.3f)
                     .fillMaxHeight()
                     .padding(horizontal = keyMarginH, vertical = keyMarginV),
                 onBackspace = onBackspace,
@@ -1427,9 +1770,10 @@ private fun T9SymbolPanel(
 }
 
 /**
- * Full-height expandable candidate grid (`∨` panel) with live left-side pinyin filter column
- * and a one-tap `单字 / 全部` toggle for finding homophones rapidly.
+ * Full-height expandable candidate grid (`∨` panel) with live left-side pinyin filter column,
+ * long-press pin/forget candidate actions, and a one-tap `单字 / 全部` toggle.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun T9ExpandedCandidatesPanel(
     keyMarginH: Dp,
@@ -1451,6 +1795,7 @@ private fun T9ExpandedCandidatesPanel(
     val displayed = remember(baseList, singleOnly) {
         if (singleOnly) baseList.filter { it.word.length == 1 } else baseList
     }
+    var managingCand by remember(rawDigits) { mutableStateOf<T9Candidate?>(null) }
 
     Row(modifier = Modifier.fillMaxSize()) {
         // Left syllable filter column stays active in expanded mode!
@@ -1475,39 +1820,106 @@ private fun T9ExpandedCandidatesPanel(
             )
         }
 
-        // Scrollable multi-column candidate grid
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 64.dp),
+        // Scrollable multi-column candidate grid + optional long-press action strip
+        Column(
             modifier = Modifier
                 .weight(if (isComposing) 6.8f else 8.4f)
                 .fillMaxHeight(),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(displayed) { cand ->
-                SnyggBox(
-                    elementName = FlorisImeUi.Key.elementName,
+            val target = managingCand
+            if (target != null) {
+                val onSurface = LocalContentColor.current
+                Row(
                     modifier = Modifier
-                        .height(46.dp)
-                        .clickable {
-                            onFeedback(InteractionKind.KeyPress)
-                            imeController.updateStateBlocking {
-                                imeController.pinyin.commitCandidate(cand, this, isIncognito)
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .background(onSurface.copy(alpha = 0.08f))
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = cand.word,
-                        color = LocalContentColor.current,
-                        fontSize = if (cand.word.length <= 2) 18.dp.toFixedSp() else 15.dp.toFixedSp(),
-                        style = T9CompactTextStyle,
+                        text = "「${target.word}」",
+                        color = onSurface,
+                        fontSize = 12.dp.toFixedSp(),
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 6.dp),
+                        style = T9CompactTextStyle,
+                        modifier = Modifier.weight(1f),
                     )
+                    Text(
+                        text = "置顶",
+                        color = onSurface,
+                        fontSize = 12.dp.toFixedSp(),
+                        fontWeight = FontWeight.Medium,
+                        style = T9CompactTextStyle,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(onSurface.copy(alpha = 0.14f))
+                            .clickable {
+                                imeController.pinyin.pinCandidate(target)
+                                managingCand = null
+                            }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                    Text(
+                        text = "删词",
+                        color = Color(0xFFD32F2F),
+                        fontSize = 12.dp.toFixedSp(),
+                        fontWeight = FontWeight.Medium,
+                        style = T9CompactTextStyle,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xFFD32F2F).copy(alpha = 0.14f))
+                            .clickable {
+                                imeController.pinyin.forgetCandidate(target.word)
+                                managingCand = null
+                            }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 64.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(displayed) { cand ->
+                    SnyggBox(
+                        elementName = FlorisImeUi.Key.elementName,
+                        modifier = Modifier
+                            .height(46.dp)
+                            .combinedClickable(
+                                onClick = {
+                                    managingCand = null
+                                    onFeedback(InteractionKind.KeyPress)
+                                    imeController.updateStateBlocking {
+                                        imeController.pinyin.commitCandidate(cand, this, isIncognito)
+                                    }
+                                },
+                                onLongClick = {
+                                    onFeedback(InteractionKind.LongPress)
+                                    managingCand = cand
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = cand.word,
+                            color = LocalContentColor.current,
+                            fontSize = if (cand.word.length <= 2) 18.dp.toFixedSp() else 15.dp.toFixedSp(),
+                            style = T9CompactTextStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                        )
+                    }
                 }
             }
         }
