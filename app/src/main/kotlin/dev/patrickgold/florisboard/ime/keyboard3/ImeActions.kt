@@ -42,6 +42,8 @@ object ImeActions {
     val Translate = flAction("translate")
     val VoiceInput = flAction("voice_input")
     val TogglePinyin = flAction("toggle_pinyin")
+    val SwitchToT9 = flAction("switch_to_t9")
+    val SwitchToPinyin26 = flAction("switch_to_pinyin26")
 
     val ShowImeWindow = flAction("show_ime_window")
     val HideImeWindow = flAction("hide_ime_window")

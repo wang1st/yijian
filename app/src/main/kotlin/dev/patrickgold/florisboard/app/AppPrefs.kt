@@ -765,7 +765,7 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
         val inlineComposingEnabled = boolean(
             key = "pinyin__inline_composing_enabled",
-            default = true,
+            default = false,
         )
         val cloudRerankEnabled = boolean(
             key = "pinyin__cloud_rerank_enabled",

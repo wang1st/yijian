@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
@@ -81,11 +82,13 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.window.Popup
 import dev.patrickgold.florisboard.ime.editor.ImeOptions
 import dev.patrickgold.florisboard.ime.keyboard.FlorisImeSizing
@@ -184,13 +187,16 @@ fun T9KeyboardView(
     val windowController = LocalWindowController.current
     val interactionController = LocalInteractionController.current
 
+    val density = LocalDensity.current
     val imeState by imeController.activeState.collectAsState()
     val windowSpec by windowController.activeWindowSpec.collectAsState()
+    val touchModelOptions by imeController.activeTouchModelOptions.collectAsState()
     val subMode by imeController.pinyin.subMode.collectAsState()
 
-    val totalHeight = FlorisImeSizing.keyboardRowBaseHeight * 4
+    val rowBaseHeight = FlorisImeSizing.keyboardRowBaseHeight
     val keyMarginH = windowSpec.keyMarginH
     val keyMarginV = windowSpec.keyMarginV
+    val showTranslationKey = touchModelOptions.showTranslationKey
     val isIncognito = imeState.flags.isIncognitoMode
     val enterLabel = remember(imeState.editor.info) {
         val info = imeState.editor.info
@@ -235,15 +241,24 @@ fun T9KeyboardView(
         }
     }
 
+    // Match ImeKeyboardBox.kt's exact rounded pixel height so Row 4 sits on the identical Y pixels.
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(totalHeight),
+            .layout { measurable, constraints ->
+                val effConstraints = Constraints.fixed(
+                    width = constraints.maxWidth,
+                    height = with(density) { (rowBaseHeight * 4).roundToPx() },
+                )
+                val placeable = measurable.measure(effConstraints)
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            },
     ) {
         when (subMode) {
             T9SubMode.PINYIN -> T9MainGrid(
                 keyMarginH = keyMarginH,
                 keyMarginV = keyMarginV,
+                showTranslationKey = showTranslationKey,
                 enterLabel = enterLabel,
                 onDirectText = emitDirect,
                 onBackspace = emitBackspace,
@@ -289,17 +304,43 @@ fun T9KeyboardView(
 }
 
 /**
- * Main 5-column × 4-row Doubao / Sogou 9-key layout:
- * - Left col (R1–R3): dynamic punctuation (idle) ↔ pinyin syllable filter (composing)
- * - Center 3×3 (R1–R3): 1(分词/@#.) 2(ABC) 3(DEF) / 4(GHI) 5(JKL) 6(MNO) / 7(PQRS) 8(TUV) 9(WXYZ)
- * - Right col: R1=⌫ (repeatable + swipe-left clear/undo), R2=重输(composing) / 。(idle),
- *   R3+R4=译 + Enter (idle) or tall 英文 (composing)
- * - Bottom row (Cols 1–4): 符 | 中/英(left of spacebar, aligned with QWERTY!) | 空格(tap/cursor-glide/voice) | 123
+ * Places a T9 key using the EXACT same normalized-fraction + pixel-rounding formula as
+ * `ImeKeyboardBox.kt` so shared bottom-row keys align to 0.0 px between QWERTY and 9-key.
+ */
+private fun Modifier.t9KeyBounds(
+    x: Float,
+    y: Float,
+    w: Float,
+    h: Float,
+    keyMarginHPx: Float,
+    keyMarginVPx: Float,
+): Modifier = this.layout { measurable, constraints ->
+    val effWidth = (constraints.maxWidth * w - 2f * keyMarginHPx).fastRoundToInt().coerceAtLeast(1)
+    val effHeight = (constraints.maxHeight * h - 2f * keyMarginVPx).fastRoundToInt().coerceAtLeast(1)
+    val placeable = measurable.measure(Constraints.fixed(effWidth, effHeight))
+    val offset = IntOffset(
+        x = (constraints.maxWidth * x + keyMarginHPx).fastRoundToInt(),
+        y = (constraints.maxHeight * y + keyMarginVPx).fastRoundToInt(),
+    )
+    layout(placeable.width, placeable.height) { placeable.place(offset) }
+}
+
+/**
+ * Main 9-key (T9) layout with a 100% pixel-aligned Row 4 matching QWERTY (`qwertz.xml`):
+ * - Rows 1–3 (`y = 0.00..0.75`):
+ *   - Left sidebar (`x = 0.00..0.16`): dynamic punctuation (idle) ↔ ranked pinyin syllables (composing)
+ *   - Center 3×3 (`x = 0.16..0.85`): 1(分词/@#.) 2(ABC) 3(DEF) / 4(GHI) 5(JKL) 6(MNO) / 7(PQRS) 8(TUV) 9(WXYZ)
+ *   - Right col (`x = 0.85..1.00`): R1=⌫, R2=重输/，, R3=英文(composing)/26键(idle)
+ * - Row 4 (`y = 0.75..1.00`) — exact 10-unit fractions matching `qwertz.xml`:
+ *   - `符` [0.00, 0.10] | `123` [0.10, 0.20] | `中/英` [0.20, 0.31] |
+ *     `空格` [0.31, 0.65 or 0.775] | `。` [0.65, 0.75 or 0.775, 0.875] |
+ *     `换行` [0.75, 0.875 or 0.875, 1.00] | `译` [0.875, 1.00] (when enabled)
  */
 @Composable
 private fun T9MainGrid(
     keyMarginH: Dp,
     keyMarginV: Dp,
+    showTranslationKey: Boolean,
     enterLabel: String,
     onDirectText: (String) -> Unit,
     onBackspace: () -> Unit,
@@ -308,6 +349,7 @@ private fun T9MainGrid(
     onToggleEnglish: () -> Unit,
     onFeedback: (InteractionKind) -> Unit,
 ) {
+    val density = LocalDensity.current
     val imeController = LocalImeController.current
     val rawDigits by imeController.pinyin.rawDigits.collectAsState()
     val leadingSyllables by imeController.pinyin.leadingSyllables.collectAsState()
@@ -315,258 +357,226 @@ private fun T9MainGrid(
     val isRecording = imeController.recorder.isRecording
     val isComposing = rawDigits.isNotEmpty()
 
+    val keyMarginHPx = with(density) { keyMarginH.toPx() }
+    val keyMarginVPx = with(density) { keyMarginV.toPx() }
+
     val primaryAttrs: SnyggQueryAttributes = remember {
         buildMap { putAttr(ImeUiAttrs.Output, ImeActions.Translate) }
     }
 
-    Row(modifier = Modifier.fillMaxSize()) {
-        // Left + Center 4 columns (weight 8.4f of 10f)
-        Column(
-            modifier = Modifier
-                .weight(8.4f)
-                .fillMaxHeight(),
-        ) {
-            // Rows 1–3 (weight 3f)
-            Row(
-                modifier = Modifier
-                    .weight(3f)
-                    .fillMaxWidth(),
-            ) {
-                // Left dynamic sidebar: smart punctuation (idle) or ranked pinyin syllables (composing)
-                T9LeftSidebar(
-                    modifier = Modifier
-                        .weight(1.6f)
-                        .fillMaxHeight()
-                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
+    val spaceW = if (showTranslationKey) 0.340f else 0.465f
+    val periodX = 0.310f + spaceW
+    val enterX = periodX + 0.100f
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Left dynamic sidebar (Rows 1–3): smart punctuation (idle) or ranked pinyin syllables (composing)
+        T9LeftSidebar(
+            modifier = Modifier.t9KeyBounds(0.000f, 0.000f, 0.160f, 0.750f, keyMarginHPx, keyMarginVPx),
+            isComposing = isComposing,
+            syllables = leadingSyllables,
+            hasPinned = pinnedSyllables.isNotEmpty(),
+            onPickSyllable = { syl ->
+                onFeedback(InteractionKind.KeyPress)
+                imeController.pinyin.onPinSyllable(syl)
+            },
+            onResetPins = {
+                onFeedback(InteractionKind.KeyPress)
+                imeController.pinyin.onUnpinFrom(0)
+            },
+            onPickPunctuation = { punct ->
+                onFeedback(InteractionKind.KeyPress)
+                imeController.emitSmartPunctuation(punct)
+            },
+        )
+
+        // Center 3×3 T9 keys (Rows 1–3, x = 0.160..0.850)
+        for (rowIdx in 0..2) {
+            for (colIdx in 0..2) {
+                val spec = T9_KEY_SPECS[rowIdx * 3 + colIdx]
+                T9DigitKey(
+                    spec = spec,
                     isComposing = isComposing,
-                    syllables = leadingSyllables,
-                    hasPinned = pinnedSyllables.isNotEmpty(),
-                    onPickSyllable = { syl ->
-                        onFeedback(InteractionKind.KeyPress)
-                        imeController.pinyin.onPinSyllable(syl)
-                    },
-                    onResetPins = {
-                        onFeedback(InteractionKind.KeyPress)
-                        imeController.pinyin.onUnpinFrom(0)
-                    },
-                    onPickPunctuation = { punct ->
-                        onFeedback(InteractionKind.KeyPress)
-                        imeController.emitSmartPunctuation(punct)
-                    },
-                )
-
-                // Center 3×3 T9 keys (weight 6.8f)
-                Column(
-                    modifier = Modifier
-                        .weight(6.8f)
-                        .fillMaxHeight(),
-                ) {
-                    for (rowIdx in 0..2) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                        ) {
-                            for (colIdx in 0..2) {
-                                val spec = T9_KEY_SPECS[rowIdx * 3 + colIdx]
-                                T9DigitKey(
-                                    spec = spec,
-                                    isComposing = isComposing,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                                    onTap = {
-                                        if (spec.digit == '1') {
-                                            if (!imeController.pinyin.onT9Separator()) {
-                                                imeController.pinyin.setSubMode(T9SubMode.SYMBOLS)
-                                            }
-                                        } else {
-                                            imeController.pinyin.onT9Digit(spec.digit)
-                                        }
-                                    },
-                                    onDirectOutput = { text ->
-                                        if (isComposing) {
-                                            imeController.updateStateBlocking {
-                                                imeController.pinyin.onSpace(this, state.flags.isIncognitoMode)
-                                                emitTextDirect(text.asK3String())
-                                            }
-                                        } else {
-                                            onDirectText(text)
-                                        }
-                                    },
-                                    onFeedback = onFeedback,
-                                )
+                    modifier = Modifier.t9KeyBounds(
+                        x = 0.160f + colIdx * 0.230f,
+                        y = rowIdx * 0.250f,
+                        w = 0.230f,
+                        h = 0.250f,
+                        keyMarginHPx = keyMarginHPx,
+                        keyMarginVPx = keyMarginVPx,
+                    ),
+                    onTap = {
+                        if (spec.digit == '1') {
+                            if (!imeController.pinyin.onT9Separator()) {
+                                imeController.pinyin.setSubMode(T9SubMode.SYMBOLS)
                             }
+                        } else {
+                            imeController.pinyin.onT9Digit(spec.digit)
                         }
-                    }
-                }
-            }
-
-            // Row 4: 符 | 中/英 (physically aligned left of spacebar with QWERTY!) | 空格 | 123
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                T9ActionKey(
-                    label = "符",
-                    modifier = Modifier
-                        .weight(1.3f)
-                        .fillMaxHeight()
-                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                    isFunctional = true,
-                    fontSize = 15.sp,
-                    onClick = {
-                        onFeedback(InteractionKind.KeyPress)
-                        imeController.pinyin.setSubMode(T9SubMode.SYMBOLS)
                     },
-                )
-                T9LangSwitchKey(
-                    modifier = Modifier
-                        .weight(1.7f)
-                        .fillMaxHeight()
-                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                    onTapToggle = {
-                        onFeedback(InteractionKind.KeyPress)
-                        onToggleEnglish()
-                    },
-                    onPickMode = { chinese, useT9 ->
-                        onFeedback(InteractionKind.KeyPress)
-                        imeController.switchInputMode(chinese = chinese, useT9 = useT9)
+                    onDirectOutput = { text ->
+                        if (isComposing) {
+                            imeController.updateStateBlocking {
+                                imeController.pinyin.onSpace(this, state.flags.isIncognitoMode)
+                                emitTextDirect(text.asK3String())
+                            }
+                        } else {
+                            onDirectText(text)
+                        }
                     },
                     onFeedback = onFeedback,
-                )
-                T9SpaceKey(
-                    modifier = Modifier
-                        .weight(3.8f)
-                        .fillMaxHeight()
-                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                    isComposing = isComposing,
-                    isRecording = isRecording,
-                    onTap = {
-                        onFeedback(InteractionKind.KeyPress)
-                        onSpace()
-                    },
-                    onCursorGlide = { steps ->
-                        onFeedback(InteractionKind.GestureSwipe)
-                        imeController.moveCursorBySteps(steps)
-                    },
-                    onVoiceStart = {
-                        onFeedback(InteractionKind.LongPress)
-                        imeController.voiceStart()
-                    },
-                    onVoiceRelease = { action ->
-                        when (action) {
-                            VoiceReleaseAction.CANCEL -> imeController.voiceCancel()
-                            VoiceReleaseAction.TRANSLATE -> imeController.voiceStopAndTranslate()
-                            VoiceReleaseAction.DIRECT -> imeController.voiceStopDirect()
-                        }
-                    },
-                )
-                T9ActionKey(
-                    label = "123",
-                    modifier = Modifier
-                        .weight(1.6f)
-                        .fillMaxHeight()
-                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                    isFunctional = true,
-                    fontSize = 14.sp,
-                    onClick = {
-                        onFeedback(InteractionKind.KeyPress)
-                        imeController.pinyin.setSubMode(T9SubMode.NUMERIC)
-                    },
                 )
             }
         }
 
-        // Right Column (weight 1.6f): R1=⌫, R2=重输/。, R3+R4=译+Enter (idle) or tall 英文 (composing)
-        Column(
-            modifier = Modifier
-                .weight(1.6f)
-                .fillMaxHeight(),
-        ) {
-            T9BackspaceKey(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                onBackspace = onBackspace,
-                onSwipeLeftClear = {
-                    if (isComposing) {
-                        imeController.pinyin.clear()
-                    } else {
-                        imeController.deleteSentenceOrWordWithUndo()
-                    }
-                },
-                onFeedback = onFeedback,
-            )
+        // Right Column (Rows 1–3, x = 0.850..1.000 — exact same width 1.5 as QWERTY Backspace)
+        T9BackspaceKey(
+            modifier = Modifier.t9KeyBounds(0.850f, 0.000f, 0.150f, 0.250f, keyMarginHPx, keyMarginVPx),
+            onBackspace = onBackspace,
+            onSwipeLeftClear = {
+                if (isComposing) {
+                    imeController.pinyin.clear()
+                } else {
+                    imeController.deleteSentenceOrWordWithUndo()
+                }
+            },
+            onFeedback = onFeedback,
+        )
 
+        T9ActionKey(
+            label = if (isComposing) "重输" else "，",
+            modifier = Modifier.t9KeyBounds(0.850f, 0.250f, 0.150f, 0.250f, keyMarginHPx, keyMarginVPx),
+            isFunctional = true,
+            fontSize = if (isComposing) 14.sp else 20.sp,
+            onClick = {
+                onFeedback(InteractionKind.KeyPress)
+                if (isComposing) {
+                    imeController.pinyin.clear()
+                } else {
+                    imeController.emitSmartPunctuation("，")
+                }
+            },
+        )
+
+        T9ActionKey(
+            label = if (isComposing) "英文" else "26键",
+            modifier = Modifier.t9KeyBounds(0.850f, 0.500f, 0.150f, 0.250f, keyMarginHPx, keyMarginVPx),
+            isFunctional = true,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            onClick = {
+                onFeedback(InteractionKind.KeyPress)
+                if (isComposing) {
+                    onEnter()
+                } else {
+                    imeController.switchInputMode(chinese = true, useT9 = false)
+                }
+            },
+        )
+
+        // Row 4 (y = 0.750..1.000): PIXEL-ALIGNED with QWERTY (`qwertz.xml`)!
+        T9ActionKey(
+            label = "符",
+            modifier = Modifier.t9KeyBounds(0.000f, 0.750f, 0.100f, 0.250f, keyMarginHPx, keyMarginVPx),
+            isFunctional = true,
+            fontSize = 14.sp,
+            onClick = {
+                onFeedback(InteractionKind.KeyPress)
+                imeController.pinyin.setSubMode(T9SubMode.SYMBOLS)
+            },
+        )
+
+        T9ActionKey(
+            label = "123",
+            modifier = Modifier.t9KeyBounds(0.100f, 0.750f, 0.100f, 0.250f, keyMarginHPx, keyMarginVPx),
+            isFunctional = true,
+            fontSize = 13.sp,
+            onClick = {
+                onFeedback(InteractionKind.KeyPress)
+                imeController.pinyin.setSubMode(T9SubMode.NUMERIC)
+            },
+        )
+
+        T9LangSwitchKey(
+            modifier = Modifier.t9KeyBounds(0.200f, 0.750f, 0.110f, 0.250f, keyMarginHPx, keyMarginVPx),
+            onTapToggle = {
+                onFeedback(InteractionKind.KeyPress)
+                onToggleEnglish()
+            },
+            onPickMode = { chinese, useT9 ->
+                onFeedback(InteractionKind.KeyPress)
+                imeController.switchInputMode(chinese = chinese, useT9 = useT9)
+            },
+            onFeedback = onFeedback,
+        )
+
+        T9SpaceKey(
+            modifier = Modifier.t9KeyBounds(0.310f, 0.750f, spaceW, 0.250f, keyMarginHPx, keyMarginVPx),
+            isComposing = isComposing,
+            isRecording = isRecording,
+            onTap = {
+                onFeedback(InteractionKind.KeyPress)
+                onSpace()
+            },
+            onCursorGlide = { steps ->
+                onFeedback(InteractionKind.GestureSwipe)
+                imeController.moveCursorBySteps(steps)
+            },
+            onVoiceStart = {
+                onFeedback(InteractionKind.LongPress)
+                imeController.voiceStart()
+            },
+            onVoiceRelease = { action ->
+                when (action) {
+                    VoiceReleaseAction.CANCEL -> imeController.voiceCancel()
+                    VoiceReleaseAction.TRANSLATE -> imeController.voiceStopAndTranslate()
+                    VoiceReleaseAction.DIRECT -> imeController.voiceStopDirect()
+                }
+            },
+        )
+
+        T9ActionKey(
+            label = "。",
+            modifier = Modifier.t9KeyBounds(periodX, 0.750f, 0.100f, 0.250f, keyMarginHPx, keyMarginVPx),
+            isFunctional = true,
+            fontSize = 18.sp,
+            onClick = {
+                onFeedback(InteractionKind.KeyPress)
+                if (isComposing) {
+                    imeController.updateStateBlocking {
+                        imeController.pinyin.onSpace(this, state.flags.isIncognitoMode)
+                    }
+                    imeController.emitSmartPunctuation("。")
+                } else {
+                    imeController.emitSmartPunctuation("。")
+                }
+            },
+        )
+
+        T9ActionKey(
+            label = enterLabel,
+            modifier = Modifier.t9KeyBounds(enterX, 0.750f, 0.125f, 0.250f, keyMarginHPx, keyMarginVPx),
+            isFunctional = true,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            onClick = {
+                onFeedback(InteractionKind.KeyPress)
+                onEnter()
+            },
+        )
+
+        if (showTranslationKey) {
             T9ActionKey(
-                label = if (isComposing) "重输" else "。",
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                isFunctional = true,
-                fontSize = if (isComposing) 15.sp else 20.sp,
+                label = "译",
+                modifier = Modifier.t9KeyBounds(0.875f, 0.750f, 0.125f, 0.250f, keyMarginHPx, keyMarginVPx),
+                attributes = primaryAttrs,
+                isFunctional = false,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
                 onClick = {
                     onFeedback(InteractionKind.KeyPress)
-                    if (isComposing) {
-                        imeController.pinyin.clear()
-                    } else {
-                        imeController.emitSmartPunctuation("。")
-                    }
+                    imeController.triggerTranslate()
                 },
             )
-
-            if (isComposing) {
-                T9ActionKey(
-                    label = "英文",
-                    modifier = Modifier
-                        .weight(2f)
-                        .fillMaxWidth()
-                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                    attributes = primaryAttrs,
-                    isFunctional = false,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    onClick = {
-                        onFeedback(InteractionKind.KeyPress)
-                        onEnter()
-                    },
-                )
-            } else {
-                T9ActionKey(
-                    label = "译",
-                    modifier = Modifier
-                        .weight(0.95f)
-                        .fillMaxWidth()
-                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                    attributes = primaryAttrs,
-                    isFunctional = false,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    onClick = {
-                        onFeedback(InteractionKind.KeyPress)
-                        imeController.triggerTranslate()
-                    },
-                )
-                T9ActionKey(
-                    label = enterLabel,
-                    modifier = Modifier
-                        .weight(1.05f)
-                        .fillMaxWidth()
-                        .padding(horizontal = keyMarginH, vertical = keyMarginV),
-                    isFunctional = true,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    onClick = {
-                        onFeedback(InteractionKind.KeyPress)
-                        onEnter()
-                    },
-                )
-            }
         }
     }
 }
@@ -1084,20 +1094,23 @@ private fun T9LangSwitchKey(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 2.dp),
+                    .padding(horizontal = 1.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                val targetDp = 14.5f.coerceAtMost(maxHeight.value * 0.44f).coerceAtLeast(11f).dp
+                val mainDp = 13.5f
+                    .coerceAtMost(maxHeight.value * 0.42f)
+                    .coerceAtMost(maxWidth.value * 0.36f)
+                    .coerceAtLeast(10f).dp
+                val subDp = (mainDp.value * 0.78f).coerceAtLeast(8.5f).dp
                 Text(
                     text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = onSurface, fontWeight = FontWeight.Bold)) {
+                        withStyle(SpanStyle(color = onSurface, fontWeight = FontWeight.Bold, fontSize = mainDp.toFixedSp())) {
                             append("中")
                         }
-                        withStyle(SpanStyle(color = onSurface.copy(alpha = 0.45f), fontWeight = FontWeight.Normal)) {
+                        withStyle(SpanStyle(color = onSurface.copy(alpha = 0.48f), fontWeight = FontWeight.Normal, fontSize = subDp.toFixedSp())) {
                             append("/英")
                         }
                     },
-                    fontSize = targetDp.toFixedSp(),
                     style = T9CompactTextStyle,
                     maxLines = 1,
                     softWrap = false,
@@ -1420,10 +1433,15 @@ private fun T9ActionKey(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 2.dp),
+                    .padding(horizontal = 1.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                val targetDp = fontSize.value.coerceAtMost(maxHeight.value * 0.46f).coerceAtLeast(11f).dp
+                val estUnits = label.sumOf { if (it.code > 0x7F) 1.0 else 0.62 }.toFloat().coerceAtLeast(1f)
+                val widthCap = ((maxWidth.value - 2f) / estUnits).coerceAtLeast(9.5f)
+                val targetDp = fontSize.value
+                    .coerceAtMost(maxHeight.value * 0.46f)
+                    .coerceAtMost(widthCap)
+                    .coerceAtLeast(9.5f).dp
                 Text(
                     text = label,
                     color = LocalContentColor.current,
@@ -1433,7 +1451,7 @@ private fun T9ActionKey(
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
+                    overflow = TextOverflow.Clip,
                 )
             }
         }

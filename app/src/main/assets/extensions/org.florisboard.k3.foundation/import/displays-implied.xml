@@ -28,6 +28,8 @@ the mapping to a different display value.
     <display output="@k3:action/enter" display="@fl:icon/enter" />
     <!-- Literal text instead of an icon: the icon was too easy to miss -->
     <display output="@fl:action/toggle_pinyin" display="中" />
+    <display output="@fl:action/switch_to_t9" display="9键" />
+    <display output="@fl:action/switch_to_pinyin26" display="26键" />
     <display output="@fl:action/translate" display="@fl:icon/translate" />
 
     <display output="@fl:action/arrow_down" display="@fl:icon/arrow_down" />

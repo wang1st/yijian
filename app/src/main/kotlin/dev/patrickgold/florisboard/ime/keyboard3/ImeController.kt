@@ -112,6 +112,8 @@ class ImeController(
 
     /** True while an active native setComposingText() span is shown in the host editor. */
     private val hasInlineComposing = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val inlineComposingSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     /** Recently deleted text from backspace swipe-left, offered as a 4s 1-tap Undo chip. */
     private val _undoDeletedText = MutableStateFlow<String?>(null)
@@ -143,31 +145,8 @@ class ImeController(
      * - English 26-key QWERTY (`chinese = false, useT9 = false`)
      */
     fun switchInputMode(chinese: Boolean, useT9: Boolean, persist: Boolean = true) {
-        suspendedChineseModeForRestrictedField = false
         updateStateBlocking {
-            if (!chinese) {
-                val raw = pinyin.rawInput()
-                pinyin.setActive(false)
-                if (raw.isNotEmpty()) emitTextDirect(raw.asK3String())
-                setT9Layout(false)
-            } else {
-                val switchingSubLayout = pinyin.active.value && pinyin.t9Mode.value != useT9
-                if (switchingSubLayout) {
-                    pinyin.clear()
-                }
-                pinyin.t9Mode.value = useT9
-                pinyin.setActive(true)
-                setT9Layout(useT9)
-            }
-            reevaluateInputShiftState()
-        }
-        if (persist) {
-            scope.launch {
-                prefs.pinyin.lastChineseActive.set(chinese)
-                if (chinese) {
-                    prefs.pinyin.chineseLayoutT9.set(useT9)
-                }
-            }
+            applyInputMode(chinese = chinese, useT9 = useT9, persist = persist)
         }
     }
 
@@ -487,30 +466,41 @@ class ImeController(
             }
         }
         pinyin.onComposingPreviewChanged = { preview ->
-            val snap = snapshotState()
-            if (preview.isEmpty()) {
-                if (hasInlineComposing.compareAndSet(true, false)) {
-                    snap.editor.currentIc()?.let { ic ->
-                        runCatching {
-                            ic.setComposingText("", 1)
-                            ic.finishComposingText()
+            val seq = inlineComposingSeq.incrementAndGet()
+            val apply = Runnable {
+                if (inlineComposingSeq.get() != seq) return@Runnable
+                val snap = snapshotState()
+                if (preview.isEmpty()) {
+                    if (hasInlineComposing.compareAndSet(true, false)) {
+                        snap.editor.currentIc()?.let { ic ->
+                            runCatching {
+                                ic.setComposingText("", 1)
+                                ic.finishComposingText()
+                            }
+                        }
+                    }
+                } else {
+                    if (!pinyin.isComposing) return@Runnable
+                    val info = snap.editor.info
+                    val allowed = prefs.pinyin.inlineComposingEnabled.get() &&
+                        info.isRichInputEditor &&
+                        !info.inputAttributes.flagTextNoSuggestions &&
+                        snap.flags.keyVariation == KeyVariation.NORMAL
+                    if (allowed) {
+                        snap.editor.currentIc()?.let { ic ->
+                            runCatching {
+                                if (ic.setComposingText(preview, 1)) {
+                                    hasInlineComposing.set(true)
+                                }
+                            }
                         }
                     }
                 }
+            }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                apply.run()
             } else {
-                val info = snap.editor.info
-                val allowed = prefs.pinyin.inlineComposingEnabled.get() &&
-                    info.isRichInputEditor &&
-                    !info.inputAttributes.flagTextNoSuggestions &&
-                    snap.flags.keyVariation == KeyVariation.NORMAL
-                if (allowed) {
-                    snap.editor.currentIc()?.let { ic ->
-                        runCatching {
-                            ic.setComposingText(preview, 1)
-                            hasInlineComposing.set(true)
-                        }
-                    }
-                }
+                mainHandler.post(apply)
             }
         }
 
@@ -773,9 +763,19 @@ class ImeController(
             expectedContentQueue.clear()
         }
 
-        fun handleUpdateSelection(newSelection: K3TextRange) {
+        fun handleUpdateSelection(newSelection: K3TextRange, hasComposingSpan: Boolean = false) {
             if (newSelection.min < 0 || state.editor.currentIc() == null) return
             state.editor.reportedCaret = newSelection.start.takeIf { newSelection.isCollapsed() }
+            if (hasInlineComposing.get() && pinyin.isComposing) {
+                if (hasComposingSpan) {
+                    // Selection update triggered by our own setComposingText() preview:
+                    // do NOT call resetContent() -> editor.setComposition(null) -> finishComposingText(),
+                    // otherwise every keystroke gets permanently committed into the editor!
+                    return
+                } else {
+                    hasInlineComposing.set(false)
+                }
+            }
             val content = expectedContentQueue.popUntilOrNull { it.selection == newSelection }
             if (content != null) {
                 flogDebug { "DEDUPLICATED!!1" }
@@ -825,6 +825,7 @@ class ImeController(
          * Returns true when the commit succeeded.
          */
         fun emitTextDirect(value: K3String): Boolean {
+            inlineComposingSeq.incrementAndGet()
             if (state.model.transforms.byType.isEmpty()) {
                 // The bundled layout emits literal text. k3's general transform path
                 // rewrites the whole input context, which document editors can append anew.
@@ -869,6 +870,33 @@ class ImeController(
         fun translationClearAll() {
             translationManager.dismissRequest()
             translationManager.clearVoiceStatus()
+        }
+
+        internal fun applyInputMode(chinese: Boolean, useT9: Boolean, persist: Boolean = true) {
+            suspendedChineseModeForRestrictedField = false
+            if (!chinese) {
+                val raw = pinyin.rawInput()
+                pinyin.setActive(false)
+                if (raw.isNotEmpty()) emitTextDirect(raw.asK3String())
+                setT9Layout(false)
+            } else {
+                val switchingSubLayout = pinyin.active.value && pinyin.t9Mode.value != useT9
+                if (switchingSubLayout) {
+                    pinyin.clear()
+                }
+                pinyin.t9Mode.value = useT9
+                pinyin.setActive(true)
+                setT9Layout(useT9)
+            }
+            reevaluateInputShiftState()
+            if (persist) {
+                scope.launch {
+                    prefs.pinyin.lastChineseActive.set(chinese)
+                    if (chinese) {
+                        prefs.pinyin.chineseLayoutT9.set(useT9)
+                    }
+                }
+            }
         }
 
         override fun emitDescriptor(descriptor: K3Descriptor) {
@@ -926,23 +954,14 @@ class ImeController(
                 // (stop + transcribe), which gives push-to-talk for free.
                 ImeActions.TogglePinyin -> {
                     val enableChinese = !pinyin.active.value
-                    suspendedChineseModeForRestrictedField = false
-                    if (!enableChinese) {
-                        // leaving Chinese mode: keep whatever was typed as text
-                        val raw = pinyin.rawInput()
-                        pinyin.setActive(false)
-                        if (raw.isNotEmpty()) emitTextDirect(raw.asK3String())
-                        setT9Layout(false)
-                    } else {
-                        val useT9 = prefs.pinyin.chineseLayoutT9.get()
-                        pinyin.t9Mode.value = useT9
-                        pinyin.setActive(true)
-                        setT9Layout(useT9)
-                    }
-                    scope.launch {
-                        prefs.pinyin.lastChineseActive.set(enableChinese)
-                    }
-                    reevaluateInputShiftState()
+                    val useT9 = prefs.pinyin.chineseLayoutT9.get()
+                    applyInputMode(chinese = enableChinese, useT9 = useT9, persist = true)
+                }
+                ImeActions.SwitchToT9 -> {
+                    applyInputMode(chinese = true, useT9 = true, persist = true)
+                }
+                ImeActions.SwitchToPinyin26 -> {
+                    applyInputMode(chinese = true, useT9 = false, persist = true)
                 }
                 ImeActions.VoiceInput -> {
                     if (translationManager.recorder.isRecording) {

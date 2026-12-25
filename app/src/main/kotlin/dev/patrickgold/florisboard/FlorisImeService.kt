@@ -389,7 +389,10 @@ class FlorisImeService : LifecycleInputMethodService() {
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         if (newSelStart >= 0 && newSelEnd >= 0 && isInputViewShown) {
-            imeController.updateStateBlocking { handleUpdateSelection(K3TextRange(newSelStart, newSelEnd)) }
+            val hasComposingSpan = candidatesStart >= 0 && candidatesEnd > candidatesStart
+            imeController.updateStateBlocking {
+                handleUpdateSelection(K3TextRange(newSelStart, newSelEnd), hasComposingSpan)
+            }
         }
     }
 
@@ -401,9 +404,11 @@ class FlorisImeService : LifecycleInputMethodService() {
             start = cursorAnchorInfo.selectionStart,
             end = cursorAnchorInfo.selectionEnd,
         )
+        val hasComposingSpan = cursorAnchorInfo.composingTextStart >= 0 &&
+            !cursorAnchorInfo.composingText.isNullOrEmpty()
         flogInfo { "new=$newSelection" }
         imeController.updateStateBlocking {
-            handleUpdateSelection(newSelection)
+            handleUpdateSelection(newSelection, hasComposingSpan)
         }
     }
 

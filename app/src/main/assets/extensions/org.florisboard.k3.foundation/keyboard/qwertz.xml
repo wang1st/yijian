@@ -32,10 +32,13 @@
         <key id="bksp" output="@k3:action/backspace" stretch="true" />
         <key id="translate" output="@fl:action/translate" width="1.25" />
         <key id="enter" output="@k3:action/enter" width="1.6" />
-        <key id="enter-narrow" output="@k3:action/enter" width="1.15" />
+        <key id="enter-narrow" output="@k3:action/enter" width="1.25" />
         <key id="voice" output="@fl:action/voice_input" width="1.15" />
+        <key id="switch-t9" output="@fl:action/switch_to_t9" />
+        <key id="switch-py26" output="@fl:action/switch_to_pinyin26" />
         <!-- The 中 text is set in displays-implied.xml, not here: <key> has no display attribute -->
-        <key id="pinyin" output="@fl:action/toggle_pinyin" width="1.0" />
+        <key id="pinyin" output="@fl:action/toggle_pinyin" width="1.1"
+             longPressKeyIds="switch-t9 switch-py26" longPressDefaultKeyId="switch-t9" />
         <key id="space-no-stretch" output="\u{0020}" />
         <!-- Long-press the space bar to talk (push-to-talk voice input) -->
         <key id="voice-space" output=" " longPressKeyIds="voice" stretch="true" />
