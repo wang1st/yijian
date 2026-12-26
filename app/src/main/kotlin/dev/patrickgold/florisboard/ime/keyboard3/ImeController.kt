@@ -1169,11 +1169,11 @@ class ImeController(
                     range.copy(text = translation)
                 }
                 translationManager.rememberTranslation(inserted)
-                translationManager.offerUndo(inserted, range.text)
             }
             translationManager.clearChineseUtteranceBuffer()
+            translationManager.clearUndo()
+            translationManager.clearVoiceStatus()
             translationManager.dismissRequest()
-            if (candidate.correctedEnglish.isNotBlank()) translationManager.lastLesson.value = candidate
         }
 
         private fun replaceAndRefresh(range: TranslationRange, replacement: String): Boolean {
